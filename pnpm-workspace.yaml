@@ -1,7 +1,5 @@
-minimumReleaseAgeExclude:
-  - '@opencode/ai@2.0.28'
-  - '@opencode/client@2.0.28'
-  - '@opencode/plugin@2.0.28'
-  - '@opencode/protocol@2.0.28'
-  - '@opencode/schema@2.0.28'
-  - '@opencode/util@2.0.28'
+overrides:
+  cross-spawn@7: ^7.1.2
+  glob@>=10 <14: ^14.0.6
+  minimatch@>=9 <11: ^11.0.8
+  tar@7: ^8.0.2
