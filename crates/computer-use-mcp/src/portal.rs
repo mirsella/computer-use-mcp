@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     future::Future,
     io::{Read, Write},
+    num::NonZero,
     os::{
         fd::OwnedFd,
         unix::{fs::PermissionsExt, net::UnixStream},
@@ -16,16 +17,15 @@ use std::{
 };
 
 use ashpd::desktop::{remote_desktop::RemoteDesktop, screencast::Screencast};
+use ashpd::zbus::{
+    self, Connection, MatchRule, MessageStream, ObjectPath, OwnedObjectPath,
+    OwnedVariant as OwnedValue, Proxy, Variant as Value, message::Type as MessageType,
+};
 use futures_util::StreamExt;
 use rustix::fs::{AtFlags, Mode, OFlags};
 use tokio::{
     sync::{oneshot, watch},
     task::JoinHandle,
-};
-use zbus::{
-    Connection, MatchRule, MessageStream, Proxy,
-    message::Type as MessageType,
-    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
 use crate::capture::CaptureTarget;
@@ -411,7 +411,7 @@ impl XdgPortalBackend {
             let session = ObjectPath::try_from(approval.session.identity())
                 .map_err(|error| format!("invalid portal session path: {error}"))?;
             let options: HashMap<&str, Value<'_>> = HashMap::new();
-            let fd: zbus::zvariant::OwnedFd = screencast
+            let fd: zbus::OwnedFd = screencast
                 .call("OpenPipeWireRemote", &(session, options))
                 .await
                 .map_err(portal_error)?;
@@ -593,13 +593,11 @@ impl ClipboardController {
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .sender(PORTAL_DESTINATION)
-            .map_err(portal_error)?
             .interface(CLIPBOARD_INTERFACE)
-            .map_err(portal_error)?
             .member("SelectionTransfer")
-            .map_err(portal_error)?
-            .build();
-        let stream = MessageStream::for_match_rule(rule, &connection, Some(8))
+            .build()
+            .map_err(portal_error)?;
+        let stream = MessageStream::for_match_rule(rule, &connection, NonZero::new(8))
             .await
             .map_err(portal_error)?;
         let state = Arc::new(ClipboardState {
@@ -905,13 +903,15 @@ fn selection_payload(state: &ClipboardState, mime_type: &str) -> Result<Arc<[u8]
         .ok_or_else(|| "portal requested clipboard data without an active selection".into())
 }
 
-async fn write_clipboard_payload(
-    fd: zbus::zvariant::OwnedFd,
-    payload: Arc<[u8]>,
-) -> Result<(), String> {
+async fn write_clipboard_payload(fd: zbus::OwnedFd, payload: Arc<[u8]>) -> Result<(), String> {
     let fd = OwnedFd::from(fd);
     let flags = rustix::fs::fcntl_getfl(&fd).map_err(portal_error)?;
     rustix::fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK).map_err(portal_error)?;
+    // OwnedFd keeps the same descriptor open until AsyncFd drops it.
+    #[allow(
+        deprecated,
+        reason = "register is unsafe; this OwnedFd meets its safety contract"
+    )]
     let fd = tokio::io::unix::AsyncFd::new(fd).map_err(portal_error)?;
     let mut written = 0;
     while written < payload.len() {
@@ -936,7 +936,7 @@ async fn selection_write_payload(
     serial: u32,
     payload: Arc<[u8]>,
 ) -> Result<(), String> {
-    let fd: zbus::zvariant::OwnedFd =
+    let fd: zbus::OwnedFd =
         clipboard_call(proxy.call("SelectionWrite", &(&session_path, serial))).await?;
     write_clipboard_payload(fd, payload).await
 }
@@ -1075,7 +1075,7 @@ impl PortalSessionLease {
         let session = ObjectPath::try_from(self.path.as_str())
             .map_err(|error| format!("invalid portal session path: {error}"))?;
         let options: HashMap<&str, Value<'_>> = HashMap::new();
-        let fd: zbus::zvariant::OwnedFd = remote
+        let fd: zbus::OwnedFd = remote
             .call("ConnectToEIS", &(session, options))
             .await
             .map_err(portal_error)?;
@@ -1354,16 +1354,14 @@ impl RawRequest {
         let rule = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .sender(PORTAL_DESTINATION)
-            .map_err(portal_error)?
             .interface(REQUEST_INTERFACE)
-            .map_err(portal_error)?
             .member("Response")
-            .map_err(portal_error)?
-            .build();
+            .build()
+            .map_err(portal_error)?;
         // Register one generic portal Response match before the method call. It queues both the
         // predicted modern path and any legacy path returned by the method, even if the latter
         // lies outside the modern caller namespace. The response loop filters by returned path.
-        let stream = MessageStream::for_match_rule(rule, connection, Some(8))
+        let stream = MessageStream::for_match_rule(rule, connection, NonZero::new(8))
             .await
             .map_err(portal_error)?;
         let proxy = Proxy::new_owned(
@@ -2162,11 +2160,9 @@ mod tests {
         let expected = "/org/freedesktop/portal/desktop/request/1_2/expected";
         let returned = "/org/freedesktop/portal/desktop/request/legacy_sender/legacy";
         let expected_message = zbus::Message::signal(expected, REQUEST_INTERFACE, "Response")
-            .unwrap()
             .build(&())
             .unwrap();
         let returned_message = zbus::Message::signal(returned, REQUEST_INTERFACE, "Response")
-            .unwrap()
             .build(&())
             .unwrap();
         assert!(!message_matches_path(&expected_message, returned));

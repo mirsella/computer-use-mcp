@@ -360,7 +360,7 @@ impl ToolOutput {
         let mut result = CallToolResult::success(content);
         result.structured_content = bounded.structured_content;
         if !bounded.element_ids.is_empty() {
-            result.meta = Some(rmcp::model::Meta(serde_json::Map::from_iter([(
+            result.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
                 ELEMENT_IDS_META.into(),
                 serde_json::Value::from(bounded.element_ids),
             )])));

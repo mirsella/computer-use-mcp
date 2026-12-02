@@ -9,10 +9,11 @@ use std::{
 };
 
 use gio::{
-    AppInfo, AppLaunchContext, DesktopAppInfo,
+    AppInfo, AppLaunchContext,
     glib::SpawnFlags,
-    prelude::{AppInfoExt, Cast, DesktopAppInfoExtManual},
+    prelude::{AppInfoExt, Cast},
 };
+use gio_unix::{DesktopAppInfo, prelude::DesktopAppInfoExtManual};
 
 use crate::errors::{RuntimeError, ToolOutcome};
 use crate::runtime::ActionProgress;

@@ -9,9 +9,9 @@ use std::{
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResult, Implementation, ListToolsResult,
-        PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerInfo, Tool,
-        ToolsCapability,
+        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, Implementation,
+        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
+        Tool, ToolsCapability,
     },
     service::{RequestContext, RoleServer},
 };
@@ -50,7 +50,7 @@ impl<R: DesktopRuntime> ComputerUseMcpServer<R> {
 }
 
 impl<R: DesktopRuntime> ServerHandler for ComputerUseMcpServer<R> {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         server_info()
     }
 
@@ -59,7 +59,7 @@ impl<R: DesktopRuntime> ServerHandler for ComputerUseMcpServer<R> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(tool_definitions().to_vec()))
+        Ok(tool_list(tool_definitions()))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -70,7 +70,7 @@ impl<R: DesktopRuntime> ServerHandler for ComputerUseMcpServer<R> {
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         let structured = supports_structured_content(&context);
         if tool_definition(&request.name).is_none() {
             return Err(McpError::invalid_params(
@@ -82,13 +82,10 @@ impl<R: DesktopRuntime> ServerHandler for ComputerUseMcpServer<R> {
         let call = match validate_call(&request.name, arguments) {
             Ok(call) => call,
             Err(error) => {
-                return Ok(for_protocol(tool_error_result(&error), structured));
+                return Ok(for_protocol(tool_error_result(&error), structured).into());
             }
         };
-        Ok(for_protocol(
-            self.execute(call, context.ct.cancelled()).await,
-            structured,
-        ))
+        Ok(for_protocol(self.execute(call, context.ct.cancelled()).await, structured).into())
     }
 }
 
@@ -279,10 +276,16 @@ pub fn production_runtime() -> Arc<SemanticRuntime<AtspiAdapter, ProductionScree
     runtime
 }
 
-pub(crate) fn server_info() -> ServerInfo {
+pub(crate) fn tool_list(tools: &[Tool]) -> ListToolsResult {
+    ListToolsResult::with_all_items(tools.to_vec())
+        .with_ttl_ms(0)
+        .with_cache_scope(CacheScope::Private)
+}
+
+pub(crate) fn server_info() -> ServerConfig {
     let mut tools = ToolsCapability::default();
     tools.list_changed = Some(false);
-    ServerInfo::new(
+    ServerConfig::new(
         ServerCapabilities::builder()
             .enable_tools_with(tools)
             .build(),

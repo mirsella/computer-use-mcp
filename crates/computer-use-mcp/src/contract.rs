@@ -95,7 +95,7 @@ static COMPACT_TOOLS: LazyLock<[Tool; 2]> = LazyLock::new(|| {
     [
         tool(
             "help",
-            "List six native actions, or fetch one action's reference. Use for fields beyond dispatch's common templates, including pointer/keyboard input and waits.",
+            "List native actions or fetch an action reference for fields outside the dispatch templates, including pointer/keyboard input and waits.",
             object(json!({"action": action}), &[]),
             true,
             false,

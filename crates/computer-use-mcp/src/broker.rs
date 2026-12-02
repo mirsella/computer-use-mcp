@@ -16,8 +16,8 @@ use std::{
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt,
     model::{
-        CallToolRequestParams, CallToolResult, ContentBlock, ListToolsResult,
-        PaginatedRequestParams, ServerInfo, Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
+        PaginatedRequestParams, ServerConfig, Tool,
     },
     service::{RequestContext, RoleServer, ServerInitializeError},
 };
@@ -32,7 +32,7 @@ use crate::{
     errors::{CliError, RuntimeError, ToolOutcome},
     history::{CallHistory, CallRecord},
     runtime::{DesktopRuntime, tool_error_result},
-    server::{ComputerUseMcpServer, for_protocol, supports_structured_content},
+    server::{ComputerUseMcpServer, for_protocol, supports_structured_content, tool_list},
     takeover::LAUNCH_DIR_ENV,
     validation::{
         Desktop, McpCall, RoutedCall, validate_call, validate_mcp_call, validate_routed_call,
@@ -704,7 +704,7 @@ struct McpServer {
 }
 
 impl ServerHandler for McpServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         crate::server::server_info()
     }
 
@@ -713,7 +713,7 @@ impl ServerHandler for McpServer {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(self.tools.to_vec()))
+        Ok(tool_list(self.tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -724,7 +724,7 @@ impl ServerHandler for McpServer {
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         let mut record = self.broker.history.begin(&request.name);
         let Some(tool) = self.tools.iter().find(|tool| tool.name == request.name) else {
             record.protocol_error();
@@ -751,7 +751,7 @@ impl ServerHandler for McpServer {
             Err(error) => tool_error_result(&error),
         };
         record.finish(&result);
-        Ok(for_protocol(result, supports_structured_content(&context)))
+        Ok(for_protocol(result, supports_structured_content(&context)).into())
     }
 }
 

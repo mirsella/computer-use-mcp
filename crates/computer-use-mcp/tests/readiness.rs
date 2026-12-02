@@ -385,6 +385,10 @@ async fn structured_content_is_gated_by_protocol_version_at_one_return_point() {
                 "output schema for protocol {negotiated}"
             );
         }
+        if negotiated == "2026-07-28" {
+            assert_eq!(listed["result"]["ttlMs"], 0);
+            assert_eq!(listed["result"]["cacheScope"], "private");
+        }
         assert_eq!(
             success["result"].get("structuredContent"),
             expects_structured_content.then_some(&json!({"status": "fake"})),
@@ -411,21 +415,51 @@ async fn results_for_protocol(requested: &str, negotiated: &str) -> (Value, Valu
     let (client_transport, server) = spawn_server(&runtime);
     let mut client = IntoTransport::<RoleClient, _, _>::into_transport(client_transport);
 
-    let initialized = initialize(&mut client, requested, "readiness-protocol-test").await;
-    assert_eq!(
-        initialized["result"]["protocolVersion"], negotiated,
-        "protocol negotiation"
-    );
+    let meta = if requested == "2026-07-28" {
+        let meta = json!({
+            "io.modelcontextprotocol/protocolVersion": requested,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        send_json(
+            &mut client,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server/discover",
+                "params": {"_meta": meta},
+            }),
+        )
+        .await;
+        let discovered = receive_json(&mut client).await;
+        assert!(
+            discovered["result"]["supportedVersions"]
+                .as_array()
+                .expect("discovered protocol versions")
+                .contains(&json!(negotiated))
+        );
+        json!({"_meta": meta})
+    } else {
+        let initialized = initialize(&mut client, requested, "readiness-protocol-test").await;
+        assert_eq!(
+            initialized["result"]["protocolVersion"], negotiated,
+            "protocol negotiation"
+        );
+        json!({})
+    };
     send_json(
         &mut client,
         json!({
             "jsonrpc": "2.0",
             "id": 10,
             "method": "tools/list",
+            "params": meta,
         }),
     )
     .await;
     let listed = receive_json(&mut client).await;
+    let mut params = meta;
+    params["name"] = json!("list_desktop");
+    params["arguments"] = json!({"scope": "windows"});
 
     send_json(
         &mut client,
@@ -433,7 +467,7 @@ async fn results_for_protocol(requested: &str, negotiated: &str) -> (Value, Valu
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {"name": "list_desktop", "arguments": {"scope": "windows"}},
+            "params": params,
         }),
     )
     .await;
@@ -447,7 +481,7 @@ async fn results_for_protocol(requested: &str, negotiated: &str) -> (Value, Valu
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "list_desktop", "arguments": {"scope": "windows"}},
+            "params": params,
         }),
     )
     .await;

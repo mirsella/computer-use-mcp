@@ -16,6 +16,7 @@ base64.workspace = true
 evdev.workspace = true
 futures-util.workspace = true
 gio.workspace = true
+gio-unix.workspace = true
 image.workspace = true
 pipewire.workspace = true
 reis.workspace = true
