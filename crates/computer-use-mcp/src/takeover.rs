@@ -60,6 +60,7 @@ use crate::session::{clean, flag_is_truthy};
 pub const TAKEOVER_ENV: &str = "COMPUTER_USE_MCP_TAKEOVER";
 /// Overrides the handoff file path.
 pub const TAKEOVER_FILE_ENV: &str = "COMPUTER_USE_MCP_TAKEOVER_FILE";
+pub(crate) const LAUNCH_DIR_ENV: &str = "COMPUTER_USE_MCP_INTERNAL_LAUNCH_DIR";
 /// Default handoff file name inside `XDG_RUNTIME_DIR`.
 pub const TAKEOVER_FILE_NAME: &str = "computer-use-mcp-takeover";
 /// Overrides physical-device discovery with colon-separated paths (for
@@ -105,6 +106,14 @@ pub fn takeover_file_path_from_env() -> Option<PathBuf> {
         std::env::var(TAKEOVER_FILE_ENV).ok(),
         std::env::var(crate::session::XDG_RUNTIME_DIR_ENV).ok(),
     )
+    .map(resolve_launch_path)
+}
+
+fn resolve_launch_path(path: PathBuf) -> PathBuf {
+    match std::env::var_os(LAUNCH_DIR_ENV).map(PathBuf::from) {
+        Some(launch_dir) if launch_dir.is_absolute() && path.is_relative() => launch_dir.join(path),
+        _ => path,
+    }
 }
 
 #[derive(Debug)]
@@ -128,11 +137,14 @@ impl CooperativeSignal {
     }
 
     fn from_env() -> Self {
-        Self::resolve(
+        match Self::resolve(
             std::env::var(TAKEOVER_ENV).ok(),
             std::env::var(TAKEOVER_FILE_ENV).ok(),
             std::env::var(crate::session::XDG_RUNTIME_DIR_ENV).ok(),
-        )
+        ) {
+            Self::File(path) => Self::File(resolve_launch_path(path)),
+            signal => signal,
+        }
     }
 
     fn requested(&self, exists: impl Fn(&Path) -> bool) -> bool {
@@ -209,6 +221,7 @@ pub fn device_paths_from_override(value: Option<String>) -> Option<Vec<PathBuf>>
 /// Override device list from the process environment.
 pub fn device_paths_from_env() -> Option<Vec<PathBuf>> {
     device_paths_from_override(std::env::var(INPUT_DEVICES_ENV).ok())
+        .map(|paths| paths.into_iter().map(resolve_launch_path).collect())
 }
 
 /// Enumerate default physical input devices: `/dev/input/event*` character

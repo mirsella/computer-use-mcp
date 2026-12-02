@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -174,7 +174,7 @@ async function connect(t, compact, protocolVersion = "2025-11-25") {
   for (const key of ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE"]) {
     delete env[key];
   }
-  const child = spawn(binary, compact ? ["mcp", "--compact-tools"] : ["mcp"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(binary, compact ? ["mcp", "--compact-tools"] : ["mcp"], { cwd: state, env, stdio: ["pipe", "pipe", "pipe"] });
   await once(child, "spawn");
   const closed = once(child, "close");
   t.after(async () => {
@@ -204,6 +204,7 @@ async function connect(t, compact, protocolVersion = "2025-11-25") {
     clientInfo: { name: "npm-package-test", version: "1.0.0" },
   });
   assert.equal(initialized.serverInfo.version, manifest.version);
+  assert.equal(await readlink(`/proc/${child.pid}/cwd`), "/");
   send({ method: "notifications/initialized" });
   return {
     request,
@@ -334,7 +335,7 @@ test("public call history records compact validation and protocol errors without
   assert.throws(() => query("--call-id"));
 });
 
-test("isolated session rejects a Wayland socket path over the address limit", async () => {
+test("isolated runner resolves launch-relative dependencies before checking its socket path", async () => {
   const directory = await mkdtemp(join(tmpdir(), `long-${"x".repeat(120)}`));
   const stub = join(directory, "stub");
   await writeFile(stub, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -344,7 +345,9 @@ test("isolated session rejects a Wayland socket path over the address limit", as
     for (const role of ["DBUS_DAEMON", "DBUS_SEND", "SETSID", "COMPOSITOR", "PIPEWIRE", "WIREPLUMBER", "PORTAL", "PORTAL_BACKEND", "ATSPI_BUS", "ATSPI_REGISTRY"]) {
       env[`COMPUTER_USE_MCP_${role}_BIN`] = stub;
     }
-    const { status, stderr } = spawnSync("bash", [script, "--", "true"], { encoding: "utf8", env, timeout: 30_000 });
+    env.COMPUTER_USE_MCP_INTERNAL_LAUNCH_DIR = directory;
+    env.COMPUTER_USE_MCP_COMPOSITOR_BIN = "./stub";
+    const { status, stderr } = spawnSync("bash", [script, "--", "true"], { cwd: "/", encoding: "utf8", env, timeout: 30_000 });
     assert.equal(status, 1);
     assert.match(stderr, /Wayland socket path exceeds 107 bytes/);
   } finally {

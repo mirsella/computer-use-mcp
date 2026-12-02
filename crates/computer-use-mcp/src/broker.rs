@@ -6,6 +6,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     io::{self, Read},
+    path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -32,6 +33,7 @@ use crate::{
     history::{CallHistory, CallRecord},
     runtime::{DesktopRuntime, tool_error_result},
     server::{ComputerUseMcpServer, for_protocol, supports_structured_content},
+    takeover::LAUNCH_DIR_ENV,
     validation::{
         Desktop, McpCall, RoutedCall, validate_call, validate_mcp_call, validate_routed_call,
     },
@@ -248,15 +250,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn spawn(desktop: Desktop, generation: u64) -> io::Result<Self> {
-        Self::from_command(Self::command(desktop), generation)
-    }
-
-    fn command(desktop: Desktop) -> Command {
+    fn command(desktop: Desktop, launch_dir: Option<&Path>) -> Command {
         // The pid-qualified path keeps reaching the running image after an
         // upgrade unlinks the installed binary; its recorded path would fail.
         let executable = format!("/proc/{}/exe", std::process::id());
-        if desktop == Desktop::Background {
+        let mut command = if desktop == Desktop::Background {
             let mut command = Command::new("bash");
             command
                 .args(["-c", RUNNER, "computer-use-mcp-background", "--"])
@@ -271,7 +269,11 @@ impl Worker {
             let mut command = Command::new(executable.as_str());
             command.arg("__desktop_worker");
             command
+        };
+        if let Some(path) = launch_dir {
+            command.env(LAUNCH_DIR_ENV, path);
         }
+        command
     }
 
     fn from_command(mut command: Command, generation: u64) -> io::Result<Self> {
@@ -406,6 +408,7 @@ pub struct DesktopBroker {
     identities: Mutex<Identities>,
     stopping: tokio::sync::watch::Sender<bool>,
     history: CallHistory,
+    launch_dir: Option<PathBuf>,
     #[cfg(test)]
     spawn: Option<fn(Desktop, u64) -> io::Result<Worker>>,
 }
@@ -426,9 +429,21 @@ impl DesktopBroker {
             }),
             stopping: tokio::sync::watch::channel(false).0,
             history: CallHistory::new(u64::from_ne_bytes(seed)),
+            launch_dir: None,
             #[cfg(test)]
             spawn: None,
         })
+    }
+
+    fn spawn_worker(&self, desktop: Desktop, generation: u64) -> io::Result<Worker> {
+        #[cfg(test)]
+        if let Some(spawn) = self.spawn {
+            return spawn(desktop, generation);
+        }
+        Worker::from_command(
+            Worker::command(desktop, self.launch_dir.as_deref()),
+            generation,
+        )
     }
 
     pub async fn call(
@@ -512,12 +527,9 @@ impl DesktopBroker {
                 .lock()
                 .expect("identity lock poisoned")
                 .allocate();
-            #[cfg(test)]
-            let spawn = self.spawn.unwrap_or(Worker::spawn);
-            #[cfg(not(test))]
-            let spawn = Worker::spawn;
-            let worker =
-                spawn(desktop, generation).map_err(|error| worker_failure(error, false))?;
+            let worker = self
+                .spawn_worker(desktop, generation)
+                .map_err(|error| worker_failure(error, false))?;
             *slot = Some(worker);
             let startup = {
                 let mut pending = PendingCall {
@@ -744,7 +756,15 @@ impl ServerHandler for McpServer {
 }
 
 pub async fn serve_stdio(compact_tools: bool) -> Result<(), CliError> {
-    let broker = Arc::new(DesktopBroker::new()?);
+    let mut broker = DesktopBroker::new()?;
+    // The stdio transport can outlive the host project.
+    broker.launch_dir = Some(std::env::current_dir().map_err(|error| {
+        CliError::Mcp(format!("cannot resolve the working directory: {error}"))
+    })?);
+    std::env::set_current_dir("/").map_err(|error| {
+        CliError::Mcp(format!("could not release the working directory: {error}"))
+    })?;
+    let broker = Arc::new(broker);
     let server = McpServer {
         broker: Arc::clone(&broker),
         tools: if compact_tools {
@@ -905,11 +925,13 @@ mod tests {
     fn workers_execute_the_running_image() {
         let executable = format!("/proc/{}/exe", std::process::id());
         assert_eq!(
-            Worker::command(Desktop::Foreground).as_std().get_program(),
+            Worker::command(Desktop::Foreground, None)
+                .as_std()
+                .get_program(),
             std::ffi::OsStr::new(&executable),
         );
         assert!(
-            Worker::command(Desktop::Background)
+            Worker::command(Desktop::Background, None)
                 .as_std()
                 .get_args()
                 .any(|argument| argument == std::ffi::OsStr::new(&executable)),
@@ -1261,7 +1283,7 @@ for line in sys.stdin:
 
     #[test]
     fn background_command_requires_private_preauthorization() {
-        let command = Worker::command(Desktop::Background);
+        let command = Worker::command(Desktop::Background, None);
         assert!(
             command
                 .as_std()
@@ -1270,7 +1292,7 @@ for line in sys.stdin:
                     && value == Some(std::ffi::OsStr::new("require")))
         );
         assert!(
-            !Worker::command(Desktop::Foreground)
+            !Worker::command(Desktop::Foreground, None)
                 .as_std()
                 .get_envs()
                 .any(|(key, _)| key == "COMPUTER_USE_MCP_PRIVATE_PORTAL_AUTH")

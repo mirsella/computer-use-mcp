@@ -119,6 +119,9 @@ resolve_binary() {
     local candidate
 
     if [ -n "$override" ]; then
+        if [[ "$override" == */* && "$override" != /* && "${COMPUTER_USE_MCP_INTERNAL_LAUNCH_DIR:-}" == /* ]]; then
+            override="$COMPUTER_USE_MCP_INTERNAL_LAUNCH_DIR/$override"
+        fi
         require_executable "$override" || return 1
         printf '%s\n' "$override"
         return 0
