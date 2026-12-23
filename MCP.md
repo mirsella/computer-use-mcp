@@ -122,6 +122,9 @@ It uses private runtime, configuration, data, and state directories and writes
 the readiness marker only after endpoint and ownership checks pass. The default
 command is `computer-use-mcp mcp`.
 
+Main windows open maximized. Modal dialogs, dialogs with a parent and fixed-size
+windows keep their own size.
+
 This is routing and process separation for cooperative same-user processes, not
 a malicious same-user sandbox. A same-user process with host access may still
 inspect or interfere with the session. Normal MCP calls that select

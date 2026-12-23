@@ -311,6 +311,28 @@ export XDG_STATE_HOME="$RUNTIME_DIR/state"
 export KDEHOME="$RUNTIME_DIR/kdehome"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$KDEHOME" "$RUNTIME_DIR/at-spi"
 
+# Open main windows maximized so applications use the whole output. KWin's
+# "Maximizing" placement policy would also stretch dialogs, because Wayland
+# gives them no separate window type; a script can check for a parent instead.
+KWIN_SCRIPT=computer-use-mcp-maximize
+kwin_script_dir="$XDG_DATA_HOME/kwin/scripts/$KWIN_SCRIPT"
+mkdir -p "$kwin_script_dir/contents/code"
+cat >"$kwin_script_dir/metadata.json" <<EOF
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": { "Id": "$KWIN_SCRIPT", "Name": "Maximize main windows" },
+    "X-Plasma-API": "javascript"
+}
+EOF
+cat >"$kwin_script_dir/contents/code/main.js" <<'EOF'
+workspace.windowAdded.connect(function (window) {
+    if (window.normalWindow && window.maximizable && !window.transient && !window.modal) {
+        window.setMaximize(true, true);
+    }
+});
+EOF
+printf '[Plugins]\n%sEnabled=true\n' "$KWIN_SCRIPT" >"$XDG_CONFIG_HOME/kwinrc"
+
 start_owned() {
     local label="$1"
     shift
@@ -530,6 +552,15 @@ start_owned portal_backend "$PORTAL_BACKEND_BIN"
 wait_for_bus_name portal_backend "$DBUS_SESSION_BUS_ADDRESS" org.freedesktop.impl.portal.desktop.kde
 start_owned portal "$PORTAL_BIN" --replace
 wait_for_bus_name portal "$DBUS_SESSION_BUS_ADDRESS" org.freedesktop.portal.Desktop
+
+# Windows stay usable at their default size, so report this without failing.
+kwin_script_loaded="$("$DBUS_SEND_BIN" --bus="$DBUS_SESSION_BUS_ADDRESS" --print-reply=literal \
+    --reply-timeout=5000 --dest=org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded \
+    "string:$KWIN_SCRIPT" 2>&1 || true)"
+if [[ "$kwin_script_loaded" != *'boolean true'* ]]; then
+    printf 'run-isolated-session.sh: KWin did not load the maximize script; windows open at their default size: %s\n' \
+        "$kwin_script_loaded" >&2
+fi
 
 marker_tmp="$RUNTIME_DIR/isolation.ready.$$"
 {
