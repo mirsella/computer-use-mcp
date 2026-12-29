@@ -512,7 +512,9 @@ wait_for_bus_name compositor "$DBUS_SESSION_BUS_ADDRESS" org.kde.KWin
 
 start_owned pipewire "$PIPEWIRE_BIN"
 wait_for_socket pipewire "$RUNTIME_DIR/pipewire-0"
-start_owned wireplumber "$WIREPLUMBER_BIN"
+# BlueZ lives on the system bus, even with a private PipeWire socket. Keep
+# screen capture here and leave Bluetooth and sound cards to the desktop.
+start_owned wireplumber "$WIREPLUMBER_BIN" --profile video-only
 wait_for_process wireplumber
 
 # AT-SPI has a second, accessibility-only bus.  The launcher creates it below

@@ -29,7 +29,8 @@ their configured paths.
 
 - KDE Plasma Wayland with `kwin_wayland` and the KDE desktop portals
 - AT-SPI, PipeWire 1.0 or newer, GLib/GIO, D-Bus, and libxkbcommon runtime libraries
-- `dbus-daemon`, PipeWire, WirePlumber, `at-spi-bus-launcher`,
+- `dbus-daemon`, PipeWire, WirePlumber 0.5.3 or newer with the `video-only`
+  profile, `at-spi-bus-launcher`,
   `at-spi2-registryd`, and `xdg-desktop-portal` for the private-session runner
 - An XDG RemoteDesktop portal with EIS support for generated input
 

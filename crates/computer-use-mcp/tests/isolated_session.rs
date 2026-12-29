@@ -262,6 +262,11 @@ fn isolated_session_runs_override_in_a_private_environment_and_cleans_up() {
     assert!(!server_environment.contains("/physical/at-spi-bus"));
     assert!(server_environment.contains("PIPEWIRE_REMOTE=pipewire-0"));
     assert!(server_environment.contains(&format!("PIPEWIRE_RUNTIME_DIR={}", runtime.display())));
+    assert_eq!(
+        recorded_arguments(&temp.path, "wireplumber"),
+        ["--profile", "video-only"],
+        "the private session must not register Bluetooth audio endpoints on the host"
+    );
     assert!(server_environment.contains("DISPLAY=<unset>"));
     assert!(server_environment.contains("XAUTHORITY=<unset>"));
     for variable in [

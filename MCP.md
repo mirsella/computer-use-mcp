@@ -122,6 +122,9 @@ It uses private runtime, configuration, data, and state directories and writes
 the readiness marker only after endpoint and ownership checks pass. The default
 command is `computer-use-mcp mcp`.
 
+The private WirePlumber uses its `video-only` profile for screen sharing.
+The foreground desktop keeps control of Bluetooth audio and sound cards.
+
 Main windows open maximized. Modal dialogs, dialogs with a parent and fixed-size
 windows keep their own size.
 
