@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "computer-use-mcp"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "ashpd",
  "atspi",
