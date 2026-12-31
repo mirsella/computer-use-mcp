@@ -315,6 +315,17 @@ selected checkouts; upstream remains on its native direct surface. Keep the
 transport explicit when comparing runs: reducing catalog overhead is an
 interface improvement, not a backend CPU-speed claim.
 
+`scripts/bench-tool-modes.py` compares compact and direct tools on longer tasks
+in OpenCode, Claude Code and Codex. Each trial works through five windows in one
+private session. It needs a gateway that serves both model APIs:
+
+```sh
+python3 -B scripts/bench-tool-modes.py target/tool-modes \
+  --base-url http://127.0.0.1:8317 --key-file path/to/key
+```
+
+Results are in [docs/evals](docs/evals/2026-12-31-tool-modes.md).
+
 Each proxy writes a separate `.usage.json` sidecar with child-process
 user/system CPU seconds and maximum RSS. These process-tree measurements exclude
 KWin and the fixture. RPC elapsed time remains a different metric.

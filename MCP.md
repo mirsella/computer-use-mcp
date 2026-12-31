@@ -3,8 +3,9 @@
 This is the caller-facing guide for `computer-use-mcp mcp`. The server exposes
 six operations: `list_desktop`, `launch_application`, `activate_window`,
 `observe`, `act`, and `wait_for`. Plain `mcp` exposes them as direct tools.
-`mcp --compact-tools` exposes only `help` and `dispatch` over the same broker,
-for hosts that load every tool schema up front and cannot search tools.
+`mcp --compact-tools` exposes only `help` and `dispatch` over the same broker.
+Use it in Codex, which can miss deferred MCP tools, and in Claude Code, where it
+cost less in long tasks. Direct tools allow permission rules per action.
 
 Results are text plus images. `mcp --structured-results` also returns each
 result as `structuredContent`, for programs. Do not pass it for a model: Codex

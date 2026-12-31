@@ -83,8 +83,11 @@ launch the same packaged Rust executable.
 
 The server runs independently of OpenCode. Any stdio MCP host can launch
 `computer-use-mcp mcp` for the six tools. Add `--compact-tools` to expose
-`help` and `dispatch` instead, for hosts that load every tool schema up front
-and cannot search tools. No host-specific hooks or session fields are needed.
+`help` and `dispatch` instead. Use it in Codex, which can miss deferred MCP
+tools, and in Claude Code, where it cost less in
+[long tasks](docs/evals/2026-12-31-tool-modes.md). Keep the six tools if you
+need permission rules per action. No host-specific hooks or session fields are
+needed.
 
 Results are text plus images. Codex and Claude Code can show a model the JSON
 copy of a result in place of its text, so the server leaves that copy out. In

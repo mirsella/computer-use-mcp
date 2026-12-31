@@ -655,7 +655,7 @@ def main():
         "--ours-transport",
         choices=("direct", "compact"),
         default="direct",
-        help="Compact matches our plugin default; direct preserves the full eager catalog",
+        help="compact: help and dispatch, as Codex uses; direct: one tool per action",
     )
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument(

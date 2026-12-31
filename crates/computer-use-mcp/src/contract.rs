@@ -86,6 +86,16 @@ for_ms 0-1500. timeout_ms 0-5000; human_idle takes no target and up to 120000. d
     Some(format!("{description}\n{templates}"))
 }
 
+// TODO: remove help/dispatch, `--compact-tools` and its flag in `.mcp.json` once
+// both of these hold:
+// - Codex reliably finds deferred MCP tools. Check that these are fixed in the
+//   Codex release in use (both were open on 2026-12-31):
+//   https://github.com/openai/codex/issues/32101 (Code Mode omits tool_search)
+//   https://github.com/openai/codex/issues/56973 (full tool names find nothing)
+// - Direct tools no longer cost more. Rerun scripts/bench-tool-modes.py and
+//   compare with docs/evals/2026-12-31-tool-modes.md.
+// The server rejects unknown flags, so first drop the flag from every host
+// config that passes it, including Claude Code's in the owner's dotfiles.
 static COMPACT_TOOLS: LazyLock<[Tool; 2]> = LazyLock::new(|| {
     let action = json!({
         "type": "string",
