@@ -145,19 +145,17 @@ try {
     await step("Units", {type:"set_value",value:String(spec.params.units)});
     assert.equal(element("Units","set_value").capabilities.set_value,"number");
     assert.equal(Number(element("Units","set_value").value),spec.params.units,"Native spin-box value is committed before focus leaves it");
-    const combos = current.data.elements.filter(node => node.role === "combo box" && node.capabilities?.invoke);
-    assert.equal(combos.length,1);
-    await assert.rejects(current.semantic(combos[0].element_id,{type:"focus"}),error=>{
-      assert.ok(error instanceof DesktopToolError);assert.equal(error.result.structuredContent.outcome,"unknown");
-      assert.ok(error.observation);current=error.observation;return true;
+    const combo = () => current.data.elements.find(node=>node.role === "combo box");
+    assert.equal(combo().capabilities.focus,false,"Qt cannot focus a combo box through accessibility");
+    await assert.rejects(current.semantic(combo().element_id,{type:"focus"}),error=>{
+      assert.ok(error instanceof DesktopToolError);assert.equal(error.result.structuredContent.outcome,"not_started");
+      assert.equal(error.result.structuredContent.code,"capability_unavailable");return true;
     });
-    // A false GrabFocus reply is not permanent negative capability evidence.
-    assert.equal(current.data.elements.find(node=>node.role === "combo box").capabilities.focus,true);
-    const focusedCombo=current.data.elements.filter(node=>node.role === "combo box" && node.capabilities?.invoke);assert.equal(focusedCombo.length,1);
-    current = (await current.semantic(focusedCombo[0].element_id,{type:"invoke"})).observation;
-    const choices = current.data.elements.filter(node => node.role === "list item" && node.name === spec.params.choice && node.capabilities?.invoke);
-    assert.equal(choices.length,1);
-    current = (await current.semantic(choices[0].element_id,{type:"invoke"})).observation;
+    current = await desktop.observe(current.data.target,{accessibility:{scope:"full",limits:{max_nodes:80}}});
+    const choice = current.data.elements.find(node=>node.role === "list item" && node.name === spec.params.choice);
+    assert.equal(choice.capabilities.invoke,false,"Invoking a combo box item only highlights it");
+    current = (await current.act({type:"keyboard",focus:{type:"semantic",element_id:element("Units","set_value").element_id},events:[{type:"press",key:"Tab"},{type:"type",text:spec.params.choice}]})).observation;
+    assert.equal(combo().name,spec.params.choice);
     const insured = element("Insured","invoke");
     current = (await desktop.workflow(current,[{element:{name:insured.name,role:insured.role},action:{type:"invoke"},ensureChecked:true}])).observation;
     const review = element("Review invoice","invoke");

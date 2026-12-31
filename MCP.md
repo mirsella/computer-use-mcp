@@ -474,12 +474,13 @@ geometry. It is best effort, consumed once, and invalidated by focus or
 geometry changes. Unknown focus state is reported as unavailable or null.
 Semantic typing requires fresh exact focused-element and active-window
 verification after EIS preparation. Already verified focus avoids a redundant
-`Component.GrabFocus`; this matters for providers such as the tested GTK4 bridge
-that can expose valid editing while rejecting focus requests. Otherwise focus
-is requested and reverified. A false or failed request is accepted only when
-that fresh exact verification succeeds. Text replacement similarly skips a
-redundant focus request only after a fresh focused/non-defunct read, and still
-requires exact full-text readback.
+`Component.GrabFocus`; this matters for providers such as the tested GTK4
+bridge that can expose valid editing while rejecting focus requests. An element
+that does not advertise `focus` is refused before any input; use point focus
+there. Otherwise focus is requested and reverified. A false or failed request
+is accepted only when that fresh exact verification succeeds. Text replacement
+similarly skips a redundant focus request only after a fresh
+focused/non-defunct read, and still requires exact full-text readback.
 
 Keyboard keymap/device resolution precedes any semantic focus mutation,
 not just key emission. Typed text prefers physical keys; otherwise it can use

@@ -1,6 +1,10 @@
-use std::{collections::BTreeSet, future::Future, sync::Mutex};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    sync::Mutex,
+};
 
-use atspi::{CoordType, Interface, InterfaceSet};
+use atspi::{CoordType, Interface, InterfaceSet, Role};
 use atspi_proxies::{
     accessible::AccessibleProxy,
     action::ActionProxy,
@@ -39,9 +43,42 @@ macro_rules! proxy_builder {
 pub struct AtspiAdapter {
     connection: OnceCell<Connection>,
     enable_accessibility: bool,
-    // Negative capability evidence only; never used to authorize an action.
-    unsupported_focus: Mutex<BTreeSet<ObjectId>>,
-    unsupported_focus_apps: Mutex<BTreeSet<ObjectId>>,
+    // Keyed by unique bus name: each toolkit bridge owns its connection, and the
+    // bus never reuses a name.
+    toolkits: Mutex<BTreeMap<String, Toolkit>>,
+}
+
+/// Toolkits whose bridge advertises operations that do not work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Toolkit {
+    Gtk4,
+    Qt,
+}
+
+impl Toolkit {
+    fn identify(name: &str, version: &str) -> Option<Self> {
+        match name {
+            "GTK" if version.starts_with("4.") => Some(Self::Gtk4),
+            "Qt" => Some(Self::Qt),
+            _ => None,
+        }
+    }
+
+    /// Whether `Component.GrabFocus` can focus an object with these actions.
+    fn can_focus(self, actions: &ActionCapabilities) -> bool {
+        match (self, actions) {
+            // NotSupported in every GTK 4 release, and on main as of 2026-12-31:
+            // https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/a11y/gtkatspicomponent.c
+            (Self::Gtk4, _) | (Self::Qt, ActionCapabilities::Unsupported) => false,
+            // Answers false without this action, as for QComboBox. Qt 6.12 added
+            // the space:
+            // https://github.com/qt/qtbase/blob/v6.12.1/src/gui/accessible/linux/atspiadaptor.cpp
+            (Self::Qt, ActionCapabilities::Inspected(actions)) => actions
+                .iter()
+                .any(|action| matches!(action.name.as_str(), "SetFocus" | "Set Focus")),
+            (Self::Qt, ActionCapabilities::InspectionFailed) => true,
+        }
+    }
 }
 
 impl AtspiAdapter {
@@ -177,16 +214,12 @@ impl AtspiAdapter {
         object: ObjectId,
     ) -> Result<Option<AppInfo>, RuntimeError> {
         let proxy = Self::accessible(connection, &object).await?;
-        // This exact release implements GrabFocus as unconditional NotSupported.
-        // Restrict the workaround to verified native toolkit/version metadata;
-        // never infer toolkit identity from a title, PID or object-path pattern.
-        // https://github.com/GNOME/gtk/blob/4.24.1/gtk/a11y/gtkatspicomponent.c
-        let known_unsupported = self
-            .unsupported_focus_apps
+        let known = self
+            .toolkits
             .lock()
-            .expect("focus capability lock poisoned")
-            .contains(&object);
-        if !known_unsupported
+            .expect("toolkit lock poisoned")
+            .contains_key(&object.bus_name);
+        if !known
             && let Ok(application) = proxy_builder!(
                 ApplicationProxy,
                 connection,
@@ -194,21 +227,14 @@ impl AtspiAdapter {
                 object.path.as_str()
             )
             .await
+            && let (Ok(toolkit), Ok(version)) =
+                tokio::join!(application.toolkit_name(), application.version())
+            && let Some(toolkit) = Toolkit::identify(&toolkit, &version)
         {
-            let (toolkit, version) =
-                tokio::join!(application.toolkit_name(), application.version());
-            if matches!((toolkit, version), (Ok(toolkit), Ok(version)) if known_missing_grab_focus(&toolkit, &version))
-            {
-                let mut known = self
-                    .unsupported_focus_apps
-                    .lock()
-                    .expect("focus capability lock poisoned");
-                if remember_focus_rejection(&mut known, &object) {
-                    eprintln!(
-                        "computer-use-mcp: suppressing unimplemented GrabFocus for verified GTK 4.24.1 application"
-                    );
-                }
-            }
+            self.toolkits
+                .lock()
+                .expect("toolkit lock poisoned")
+                .insert(object.bus_name.clone(), toolkit);
         }
         let name = proxy.name().await.map_err(atspi_call_error)?;
         let bus_name = BusName::try_from(object.bus_name.as_str()).map_err(|error| {
@@ -397,47 +423,6 @@ impl AtspiAdapter {
         let has_component = interface_set
             .as_ref()
             .is_some_and(|interfaces| interfaces.contains(Interface::Component));
-        let focus_future = async {
-            if !has_component
-                || self
-                    .unsupported_focus
-                    .lock()
-                    .expect("focus capability lock poisoned")
-                    .contains(object)
-            {
-                return false;
-            }
-            let known_application = self
-                .unsupported_focus_apps
-                .lock()
-                .expect("focus capability lock poisoned")
-                .iter()
-                .any(|app| app.bus_name == object.bus_name);
-            if !known_application {
-                return true;
-            }
-            // Only the native GetApplication relation establishes membership.
-            let application = optional(
-                object,
-                "Accessible",
-                "GetApplication",
-                proxy.get_application().await,
-            )
-            .and_then(|reference| {
-                optional(
-                    object,
-                    "Accessible",
-                    "application identity",
-                    object_id(&reference),
-                )
-            });
-            !application.is_some_and(|app| {
-                self.unsupported_focus_apps
-                    .lock()
-                    .expect("focus capability lock poisoned")
-                    .contains(&app)
-            })
-        };
         let frame_future = async {
             if has_component {
                 match optional(
@@ -479,13 +464,34 @@ impl AtspiAdapter {
                 None
             }
         };
-        let (actions, window_frame, (text, text_truncated, selected_text), value, focus) = tokio::join!(
-            actions_future,
-            frame_future,
-            text_future,
-            value_future,
-            focus_future
-        );
+        let (actions, window_frame, (text, text_truncated, selected_text), value) =
+            tokio::join!(actions_future, frame_future, text_future, value_future);
+        let toolkit = self
+            .toolkits
+            .lock()
+            .expect("toolkit lock poisoned")
+            .get(&object.bus_name)
+            .copied();
+        let focus = has_component && toolkit.is_none_or(|toolkit| toolkit.can_focus(&actions));
+        // On a Qt dropdown item, Toggle only highlights it: the item then reads as
+        // selected while the dropdown keeps its value.
+        // https://github.com/qt/qtbase/blob/v6.12.1/src/widgets/accessible/itemviews.cpp
+        let actions = if toolkit == Some(Toolkit::Qt)
+            && node.role == "list item"
+            && matches!(&actions, ActionCapabilities::Inspected(actions)
+                if matches!(actions.as_slice(), [action] if action.name == "Toggle"))
+            && optional(
+                object,
+                "Accessible",
+                "Parent",
+                in_combo_box(connection, object).await,
+            )
+            .unwrap_or(false)
+        {
+            ActionCapabilities::Unsupported
+        } else {
+            actions
+        };
 
         let capabilities = match interface_set {
             Some(interfaces) => NodeCapabilities::Inspected(InspectedCapabilities {
@@ -524,18 +530,8 @@ impl AtspiAdapter {
             }
             SemanticAction::GrabFocus => {
                 let proxy = component_proxy(connection, object).await?;
-                let response = proxy.grab_focus().await;
-                // A false reply can be transient; only an explicit unsupported
-                // operation establishes negative capability evidence.
-                if grab_focus_unsupported(&response) {
-                    let mut known = self
-                        .unsupported_focus
-                        .lock()
-                        .expect("focus capability lock poisoned");
-                    remember_focus_rejection(&mut known, object);
-                }
                 reported_ok(
-                    response.map_err(atspi_call_error)?,
+                    proxy.grab_focus().await.map_err(atspi_call_error)?,
                     "AT-SPI Component.GrabFocus reported failure",
                 )?;
             }
@@ -566,26 +562,27 @@ impl AtspiAdapter {
     }
 }
 
-fn known_missing_grab_focus(toolkit: &str, version: &str) -> bool {
-    toolkit == "GTK" && version == "4.24.1"
-}
-
-fn grab_focus_unsupported(response: &zbus::Result<bool>) -> bool {
-    matches!(response, Err(zbus::Error::MethodError(name, ..))
-        if name.as_str() == "org.freedesktop.DBus.Error.NotSupported")
-}
-
-fn remember_focus_rejection(known: &mut BTreeSet<ObjectId>, object: &ObjectId) -> bool {
-    if known.contains(object) {
-        return false;
+/// Qt nests dropdown items in a list directly inside the combo box; it leaves the
+/// popup container out of the tree.
+async fn in_combo_box(connection: &Connection, item: &ObjectId) -> Result<bool, RuntimeError> {
+    let mut object = item.clone();
+    for _ in 0..2 {
+        let parent = AtspiAdapter::accessible(connection, &object)
+            .await?
+            .parent()
+            .await
+            .map_err(atspi_call_error)?;
+        if parent.is_null() {
+            return Ok(false);
+        }
+        object = object_id(&parent)?;
     }
-    if known.len() == 1024 {
-        eprintln!(
-            "computer-use-mcp: focus negative-capability cache full; further failures will not be retained"
-        );
-        return false;
-    }
-    known.insert(object.clone())
+    let role = AtspiAdapter::accessible(connection, &object)
+        .await?
+        .get_role()
+        .await
+        .map_err(atspi_call_error)?;
+    Ok(role == Role::ComboBox)
 }
 
 impl AccessibilityAdapter for AtspiAdapter {
@@ -1083,55 +1080,39 @@ mod tests {
         AtspiAdapter, TextEditor, TextReadback, bounded_selection_end, bounded_text_end,
         has_text_editing_interfaces, limit_metadata_with_truncation, optional, replace_text,
     };
-    use crate::accessibility::{AccessibilityAdapter, ObjectId};
+    use crate::accessibility::{AccessibilityAdapter, ActionCapabilities, ActionInfo, ObjectId};
 
     #[test]
-    fn only_explicit_unsupported_focus_is_negative_capability_evidence() {
-        assert!(!super::grab_focus_unsupported(&Ok(false)));
-        assert!(!super::grab_focus_unsupported(&Ok(true)));
-        let request = zbus::Message::method_call("/object/0", "GrabFocus")
-            .unwrap()
-            .build(&())
-            .unwrap();
-        let unsupported = zbus::Error::MethodError(
-            "org.freedesktop.DBus.Error.NotSupported"
-                .try_into()
-                .unwrap(),
-            None,
-            request,
-        );
-        assert!(super::grab_focus_unsupported(&Err(unsupported)));
-    }
-
-    #[test]
-    fn focus_rejections_are_bounded_without_evicting_prior_evidence() {
-        let mut known = std::collections::BTreeSet::new();
-        let object = |index| ObjectId {
-            bus_name: ":1.42".into(),
-            path: format!("/object/{index}"),
+    fn focus_follows_the_toolkit_and_its_actions() {
+        let actions = |names: &[&str]| {
+            ActionCapabilities::Inspected(
+                names
+                    .iter()
+                    .map(|name| ActionInfo {
+                        name: (*name).into(),
+                        description: String::new(),
+                        keybinding: String::new(),
+                    })
+                    .collect(),
+            )
         };
-        for index in 0..1024 {
-            assert!(super::remember_focus_rejection(&mut known, &object(index)));
-        }
-        assert!(!super::remember_focus_rejection(&mut known, &object(0)));
-        assert!(!super::remember_focus_rejection(&mut known, &object(1024)));
-        assert_eq!(known.len(), 1024);
-        assert!(known.contains(&object(0)));
-        assert!(!known.contains(&object(1024)));
-    }
-
-    #[test]
-    fn focus_workaround_requires_exact_verified_toolkit_release() {
-        assert!(super::known_missing_grab_focus("GTK", "4.24.1"));
-        for (toolkit, version) in [
-            ("GTK", "3.24.1"),
-            ("GTK", "4.24.2"),
-            ("GTK", "5.0.0"),
-            ("Qt", "4.24.1"),
-            ("", ""),
-            ("GTK", "4.24.1-custom"),
+        for (name, version, names, expected) in [
+            ("GTK", "4.0.0", &["click"][..], Some(false)),
+            ("GTK", "4.24.2", &["click"], Some(false)),
+            ("GTK", "3.24.1", &["click"], None),
+            ("GTK", "5.0.0", &["click"], None),
+            ("Qt", "5.15.19", &["Press", "SetFocus"], Some(true)),
+            ("Qt", "6.12.1", &["Press", "Set Focus"], Some(true)),
+            ("Qt", "6.12.1", &["ShowMenu", "Press"], Some(false)),
+            ("Chromium", "4.0", &["click"], None),
+            ("", "", &[], None),
         ] {
-            assert!(!super::known_missing_grab_focus(toolkit, version));
+            assert_eq!(
+                super::Toolkit::identify(name, version)
+                    .map(|toolkit| toolkit.can_focus(&actions(names))),
+                expected,
+                "{name} {version} {names:?}"
+            );
         }
     }
 

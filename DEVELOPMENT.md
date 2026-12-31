@@ -272,7 +272,7 @@ independently checked button callback:
 ```sh
 scripts/run-isolated-session.sh --width 1280 --height 800 -- node scripts/observation-smoke.mjs
 scripts/run-isolated-session.sh --width 1280 --height 800 -- node scripts/observation-smoke.mjs hard
-scripts/run-isolated-session.sh --width 1280 --height 800 -- node scripts/expanded-observation-smoke.mjs qt_invoice
+scripts/run-isolated-session.sh --width 1280 --height 800 -- node scripts/expanded-observation-smoke.mjs qt_invoice 102
 scripts/run-isolated-session.sh --width 1280 --height 800 -- node scripts/expanded-observation-smoke.mjs gtk4_form
 scripts/run-isolated-session.sh --width 1280 --height 800 -- node scripts/expanded-observation-smoke.mjs settings
 scripts/run-isolated-session.sh --width 1280 --height 800 -- node scripts/expanded-observation-smoke.mjs unicode-preflight
