@@ -562,7 +562,7 @@ pub fn validate_call(
     }
     if name == "wait_for" && arguments.contains_key("duration_ms") {
         return invalid(
-            "wait_for is condition-driven: supply condition and timeout_ms, not duration_ms; request help for wait_for",
+            "wait_for is condition-driven: supply condition and timeout_ms, not duration_ms; for a plain pause use frame_stable with for_ms",
         );
     }
     // Bare window IDs beside the other arguments mean the target; fold them

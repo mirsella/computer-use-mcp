@@ -9,8 +9,7 @@ use crate::validation::{
     DEFAULT_ACCESSIBILITY_TEXT_LIMIT, DEFAULT_DESKTOP_PAGE_SIZE, MAX_CLICK_COUNT,
     MAX_DESKTOP_PAGE_SIZE, MAX_DRAG_POINTS, MAX_HUMAN_IDLE_TIMEOUT_MS, MAX_KEYBOARD_EVENTS,
     MAX_KEYBOARD_MODIFIERS, MAX_KEYBOARD_TRANSACTION_TEXT, MAX_QUERY_LENGTH, MAX_SCROLL_STEPS,
-    MAX_TEXT_LIMIT, MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_WAIT_STABLE_MS, MAX_WAIT_TIMEOUT_MS,
-    WindowAction,
+    MAX_TEXT_LIMIT, MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_WAIT_STABLE_MS, WindowAction,
 };
 
 pub const TOOL_NAMES: [&str; 6] = [
@@ -116,6 +115,8 @@ static COMPACT_TOOLS: LazyLock<[Tool; 2]> = LazyLock::new(|| {
     ]
 });
 
+// Anthropic's API rejects a tool whose schema has oneOf, anyOf or allOf at the
+// top level. Rules that span arguments live in the descriptions and validation.rs.
 static DIRECT_TOOLS: LazyLock<[Tool; 6]> = LazyLock::new(|| {
     [
         tool(
@@ -177,14 +178,29 @@ static DIRECT_TOOLS: LazyLock<[Tool; 6]> = LazyLock::new(|| {
         tool(
             "act",
             "Apply one action using latest IDs. An exact live semantic element or semantic keyboard/paste focus binds source/target; either may be omitted, supplied authority must match. Point input requires source and frame_id. Returned readback is fresh. Keyboard: 1–8 ordered press/type events, total text ≤4096 scalars; preflight before emission. Semantic focus verifies without pointer motion. Paste never restores prior clipboard.",
-            act_input_schema(),
+            object(
+                json!({
+                    "target": target_schema(),
+                    "source_observation": input_observation_ref_schema(),
+                    "operation": act_operation_schema()
+                }),
+                &["operation"],
+            ),
             false,
             true,
         ),
         tool(
             "wait_for",
-            "Wait, then observe. human_idle: targetless foreground, 60s quiet, timeout<=120000; others<=5000. Frame/element waits need target. window_opened matches existing compositor app IDs; window_closed needs listed ID.",
-            wait_input_schema(),
+            "Wait, then observe. human_idle: targetless foreground, 60s quiet, timeout<=120000; others<=5000. Frame, accessibility and element waits need target. window_opened matches existing compositor app IDs; window_closed needs listed ID.",
+            object(
+                json!({
+                    "desktop": {"type": "string", "enum": ["foreground", "background"], "description": "window_opened only."},
+                    "target": target_schema(),
+                    "condition": wait_condition_schema(),
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": MAX_HUMAN_IDLE_TIMEOUT_MS}
+                }),
+                &["condition", "timeout_ms"],
+            ),
             true,
             false,
         ),
@@ -230,52 +246,6 @@ fn input_observation_ref_schema() -> Value {
         }),
         &["observation_id"],
     )
-}
-
-fn act_input_schema() -> Value {
-    let mut schema = into_object(object(
-        json!({
-            "target": target_schema(),
-            "source_observation": input_observation_ref_schema(),
-            "operation": act_operation_schema()
-        }),
-        &["operation"],
-    ));
-    let frame_required = json!({"required": ["source_observation"], "properties": {"source_observation": {
-        "required": ["frame_id"], "properties": {"frame_id": {"type": "string"}}
-    }}});
-    schema.insert(
-        "allOf".into(),
-        json!([
-        {
-            "if": {
-                "properties": {
-                    "operation": {
-                        "properties": {"type": {"enum": ["pointer"]}}
-                    }
-                }
-            },
-            "then": frame_required
-        },
-        {
-            // Point-focus typing needs the exact source frame for its focus
-            // click; semantic-focus typing verifies AT-SPI focus instead and
-            // takes no frame_id.
-            "if": {
-                "properties": {
-                    "operation": {
-                        "properties": {
-                            "type": {"enum": ["keyboard", "paste"]},
-                            "focus": {"properties": {"type": {"const": "point"}}}
-                        }
-                    }
-                }
-            },
-            "then": frame_required
-        }
-        ]),
-    );
-    Value::Object(schema)
 }
 
 fn accessibility_request_schema() -> Value {
@@ -378,30 +348,6 @@ fn semantic_action_schema() -> Value {
         action_object("named", json!({"name": {"type": "string", "pattern": ".*\\S.*", "maxLength": MAX_QUERY_LENGTH}}), &["name"]),
         action_object("set_value", json!({"value": {"type": "string", "maxLength": MAX_TEXT_LIMIT}}), &["value"])
     ]})
-}
-
-fn wait_input_schema() -> Value {
-    let mut schema = into_object(object(
-        json!({
-            "desktop": desktop_schema(),
-            "target": target_schema(),
-            "condition": wait_condition_schema(),
-            "timeout_ms": {"type": "integer", "minimum": 0, "maximum": MAX_HUMAN_IDLE_TIMEOUT_MS}
-        }),
-        &["condition", "timeout_ms"],
-    ));
-    schema.insert("allOf".into(), json!([{
-        "if": {"properties": {"condition": {"properties": {"type": {"enum": ["window_opened", "window_closed", "human_idle"]}}}}},
-        "else": {"required": ["target"]}
-    }, {
-        "if": {"required":["desktop"]},
-        "then": {"not":{"required":["target"]},"properties":{"condition":{"properties":{"type":{"const":"window_opened"}}}}}
-    }, {
-        "if": {"properties":{"condition":{"properties":{"type":{"const":"human_idle"}}}}},
-        "then": {"not":{"required":["target"]}},
-        "else": {"properties":{"timeout_ms":{"maximum":MAX_WAIT_TIMEOUT_MS}}}
-    }]));
-    Value::Object(schema)
 }
 
 fn wait_condition_schema() -> Value {
