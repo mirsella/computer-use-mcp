@@ -164,7 +164,7 @@ static DIRECT_TOOLS: LazyLock<[Tool; 6]> = LazyLock::new(|| {
         ),
         tool(
             "observe",
-            "Inspect a target. Point input uses its PNG frame, never AT-SPI bounds. target_window needs verified KDE geometry or returns monitor pixels with a reason. accessibility.search bounds native name/role search; query only filters collected nodes.",
+            "Inspect a target. Start with view=accessibility: act readbacks repeat the last view, so screenshot/both adds an image to every action. Point input uses its PNG frame, never AT-SPI bounds. target_window needs verified KDE geometry or returns monitor pixels with a reason. accessibility.search bounds native name/role search; query only filters collected nodes.",
             object(
                 json!({
                     "target": target_schema(),
