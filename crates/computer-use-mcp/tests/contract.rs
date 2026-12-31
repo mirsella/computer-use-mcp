@@ -6,7 +6,6 @@ use computer_use_mcp::{
         tool_definitions,
     },
     encoder::MAX_PNG_BYTES,
-    input::keyboard::parse_chord,
     runtime::ToolOutput,
     validation::{validate_call, validate_routed_call},
 };
@@ -30,7 +29,7 @@ fn tools_list_wire_has_exact_contract_and_stays_within_budget() {
         PACKAGED_SKILL.len()
     );
     assert!(
-        serialized.len() <= 13_000,
+        serialized.len() <= 11_500,
         "tools/list is {} bytes",
         serialized.len()
     );
@@ -214,7 +213,7 @@ fn compact_help_references_are_valid_complete_and_small() {
     let act = action_reference("act").unwrap();
     assert!(act.len() <= 1_900, "act reference: {}", act.len());
     assert!(
-        reference_bytes * 100 <= schema_bytes * 45,
+        reference_bytes * 2 <= schema_bytes,
         "references {reference_bytes} vs schemas {schema_bytes}"
     );
     assert!(action_reference("dispatch").is_none());
@@ -310,7 +309,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
     );
     assert_eq!(list["properties"]["limit"]["default"], 50);
     assert_eq!(list["properties"]["limit"]["maximum"], 100);
-    assert_eq!(list["properties"]["cursor"]["minLength"], 1);
     for name in ["list_desktop", "launch_application", "wait_for"] {
         assert_eq!(
             schema(name)["properties"]["desktop"]["enum"],
@@ -320,21 +318,8 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
     for name in ["observe", "act", "activate_window"] {
         assert!(schema(name)["properties"].get("desktop").is_none());
     }
-    assert_eq!(
-        schema("launch_application")["properties"]["desktop_id"]["pattern"],
-        "^[^\\s]+\\.desktop$"
-    );
 
     let activate = schema("activate_window");
-    let target = &activate["properties"]["target"];
-    assert_eq!(
-        target["properties"]["app_instance_id"]["pattern"],
-        "^app-[0-9a-f]{16}$"
-    );
-    assert_eq!(
-        target["properties"]["window_instance_id"]["pattern"],
-        "^win-[0-9a-f]{16}$"
-    );
     assert_eq!(activate["required"], json!(["target"]));
     assert_eq!(
         activate["properties"]["action"]["enum"],
@@ -386,10 +371,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
         ["invoke", "focus", "named", "set_value"]
     );
     assert_eq!(
-        act["properties"]["source_observation"]["properties"]["observation_id"]["pattern"],
-        "^obs-[0-9a-f]{16}$"
-    );
-    assert_eq!(
         act["properties"]["operation"]["oneOf"][0]["properties"]["action"]["oneOf"][2]["properties"]
             ["path"]["maxItems"],
         32
@@ -397,43 +378,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
     assert_eq!(
         act["properties"]["operation"]["oneOf"][2]["properties"]["events"]["maxItems"],
         8
-    );
-    let key_schema = &act["properties"]["operation"]["oneOf"][2]["properties"]["events"]["items"]["oneOf"]
-        [0]["properties"]["key"];
-    let key_pattern = key_schema["pattern"].as_str().expect("key pattern");
-    assert_eq!(
-        key_pattern,
-        r"^\s*[^\s+](?:[^+]*[^\s+])?(?:\s*\+\s*[^\s+](?:[^+]*[^\s+])?){0,4}\s*$"
-    );
-    assert_eq!(key_schema["maxLength"], 1_000);
-    for (key, expected) in [
-        ("F1", true),
-        (" Ctrl + Alt + Shift + Super + F1 ", true),
-        ("Ctrl+Alt+Shift+Super+Meta+F1", false),
-        ("Ctrl++F1", false),
-        ("A+B+C+D+E+F1", false),
-    ] {
-        assert_eq!(schema_key_shape(key), expected, "schema shape for {key:?}");
-        assert_eq!(
-            parse_chord(key).is_ok(),
-            expected,
-            "runtime shape for {key:?}"
-        );
-    }
-    assert_eq!(
-        act["properties"]["operation"]["oneOf"][2]["properties"]["events"]["items"]["oneOf"][1]["properties"]
-            ["text"]["maxLength"],
-        4_096
-    );
-    assert_eq!(
-        act["properties"]["operation"]["oneOf"][2]["properties"]["events"]["items"]["oneOf"][1]["properties"]
-            ["text"]["minLength"],
-        1
-    );
-    assert_eq!(
-        act["properties"]["operation"]["oneOf"][2]["properties"]["events"]["items"]["oneOf"][1]["properties"]
-            ["text"]["pattern"],
-        "^[^\\u0000]+$"
     );
     let keyboard_focus = &act["properties"]["operation"]["oneOf"][2]["properties"]["focus"];
     assert_eq!(
@@ -443,10 +387,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
     assert_eq!(
         keyboard_focus["oneOf"][1]["properties"]["type"]["const"],
         "semantic"
-    );
-    assert_eq!(
-        keyboard_focus["oneOf"][1]["properties"]["element_id"]["pattern"],
-        "^e-[0-9a-f]{16}$"
     );
     assert_eq!(
         keyboard_focus["oneOf"][1]["required"],
@@ -462,9 +402,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
         paste["properties"]["focus"]["oneOf"][1]["properties"]["type"]["const"],
         "semantic"
     );
-    assert_eq!(paste["properties"]["text"]["minLength"], 1);
-    assert_eq!(paste["properties"]["text"]["maxLength"], 100_000);
-    assert_eq!(paste["properties"]["text"]["pattern"], "^[^\\u0000]+$");
     // Omitted focus means the active target window's current focus.
     assert_eq!(paste["required"], json!(["type", "text"]));
     let wait = schema("wait_for");
@@ -506,10 +443,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
         window_opened["properties"]["type"]["const"],
         "window_opened"
     );
-    assert_eq!(
-        window_opened["properties"]["desktop_id"]["pattern"],
-        "^[^\\s]+$"
-    );
     assert_eq!(window_opened["required"], json!(["type", "desktop_id"]));
     let window_closed = &wait["properties"]["condition"]["oneOf"][7];
     assert_eq!(
@@ -517,21 +450,11 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
         "window_closed"
     );
     assert_eq!(
-        window_closed["properties"]["window_instance_id"]["pattern"],
-        "^win-[0-9a-f]{16}$"
-    );
-    assert_eq!(
         window_closed["required"],
         json!(["type", "window_instance_id"])
     );
 
     for (name, bound, expected) in [
-        ("cursor", &list["properties"]["cursor"]["maxLength"], 128),
-        (
-            "query",
-            &observe["properties"]["accessibility"]["properties"]["query"]["maxLength"],
-            1_000,
-        ),
         (
             "text_limit",
             &observe["properties"]["accessibility"]["properties"]["limits"]["properties"]["text_limit"]
@@ -569,24 +492,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
             100,
         ),
         (
-            "named",
-            &act["properties"]["operation"]["oneOf"][1]["properties"]["action"]["oneOf"][2]["properties"]
-                ["name"]["maxLength"],
-            1_000,
-        ),
-        (
-            "set_value",
-            &act["properties"]["operation"]["oneOf"][1]["properties"]["action"]["oneOf"][3]["properties"]
-                ["value"]["maxLength"],
-            100_000,
-        ),
-        (
-            "keyboard text",
-            &act["properties"]["operation"]["oneOf"][2]["properties"]["events"]["items"]["oneOf"]
-                [1]["properties"]["text"]["maxLength"],
-            4_096,
-        ),
-        (
             "wait timeout",
             &wait["properties"]["timeout_ms"]["maximum"],
             120_000,
@@ -595,16 +500,6 @@ fn inputs_use_exact_opaque_targets_and_bounded_operations() {
             "wait stability",
             &wait["properties"]["condition"]["oneOf"][2]["properties"]["for_ms"]["maximum"],
             1_500,
-        ),
-        (
-            "element state",
-            &wait["properties"]["condition"]["oneOf"][4]["properties"]["state"]["maxLength"],
-            1_000,
-        ),
-        (
-            "element value",
-            &wait["properties"]["condition"]["oneOf"][5]["properties"]["value"]["maxLength"],
-            100_000,
         ),
     ] {
         assert_eq!(bound, expected, "{name}");
@@ -688,11 +583,6 @@ fn assert_required_properties_have_no_defaults(value: &Value, path: &str) {
         }
         _ => {}
     }
-}
-
-fn schema_key_shape(value: &str) -> bool {
-    let tokens = value.split('+').map(str::trim).collect::<Vec<_>>();
-    !tokens.is_empty() && tokens.len() <= 5 && tokens.iter().all(|token| !token.is_empty())
 }
 
 fn discriminants(schema: &Value) -> Vec<&str> {

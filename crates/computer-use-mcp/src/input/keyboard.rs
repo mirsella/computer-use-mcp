@@ -203,6 +203,7 @@ mod tests {
             );
         }
         assert!(parse_chord("a+ctrl").is_err());
+        assert!(parse_chord("Ctrl++F1").is_err());
         assert!(
             parse_chord("ctrl+alt+shift+super+meta+F1")
                 .unwrap_err()

@@ -8,8 +8,8 @@ use crate::validation::{
     AccessibilityScope, DEFAULT_ACCESSIBILITY_MAX_DEPTH, DEFAULT_ACCESSIBILITY_MAX_NODES,
     DEFAULT_ACCESSIBILITY_TEXT_LIMIT, DEFAULT_DESKTOP_PAGE_SIZE, MAX_CLICK_COUNT,
     MAX_DESKTOP_PAGE_SIZE, MAX_DRAG_POINTS, MAX_HUMAN_IDLE_TIMEOUT_MS, MAX_KEYBOARD_EVENTS,
-    MAX_KEYBOARD_MODIFIERS, MAX_KEYBOARD_TRANSACTION_TEXT, MAX_QUERY_LENGTH, MAX_SCROLL_STEPS,
-    MAX_TEXT_LIMIT, MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_WAIT_STABLE_MS, WindowAction,
+    MAX_SCROLL_STEPS, MAX_TEXT_LIMIT, MAX_TREE_DEPTH, MAX_TREE_NODES, MAX_WAIT_STABLE_MS,
+    WindowAction,
 };
 
 pub const TOOL_NAMES: [&str; 6] = [
@@ -117,6 +117,8 @@ static COMPACT_TOOLS: LazyLock<[Tool; 2]> = LazyLock::new(|| {
 
 // Anthropic's API rejects a tool whose schema has oneOf, anyOf or allOf at the
 // top level. Rules that span arguments live in the descriptions and validation.rs.
+// ID formats, text lengths and other string rules live only in validation.rs, whose
+// errors explain them: as schema keywords they cost 640 to 880 tokens per request.
 static DIRECT_TOOLS: LazyLock<[Tool; 6]> = LazyLock::new(|| {
     [
         tool(
@@ -127,7 +129,7 @@ static DIRECT_TOOLS: LazyLock<[Tool; 6]> = LazyLock::new(|| {
                     "desktop": desktop_schema(),
                     "scope": {"type": "string", "enum": ["windows", "applications"], "default": "windows"},
                     "limit": {"type": "integer", "minimum": 1, "maximum": MAX_DESKTOP_PAGE_SIZE, "default": DEFAULT_DESKTOP_PAGE_SIZE},
-                    "cursor": {"type": "string", "minLength": 1, "maxLength": 128}
+                    "cursor": {"type": "string"}
                 }),
                 &[],
             ),
@@ -140,7 +142,7 @@ static DIRECT_TOOLS: LazyLock<[Tool; 6]> = LazyLock::new(|| {
             object(
                 json!({
                     "desktop": desktop_schema(),
-                    "desktop_id": {"type": "string", "pattern": "^[^\\s]+\\.desktop$"}
+                    "desktop_id": {"type": "string", "description": "Ends in .desktop."}
                 }),
                 &["desktop_id"],
             ),
@@ -227,8 +229,8 @@ fn tool(
 fn target_schema() -> Value {
     object(
         json!({
-            "app_instance_id": {"type": "string", "pattern": "^app-[0-9a-f]{16}$"},
-            "window_instance_id": {"type": "string", "pattern": "^win-[0-9a-f]{16}$"}
+            "app_instance_id": {"type": "string"},
+            "window_instance_id": {"type": "string"}
         }),
         &["app_instance_id", "window_instance_id"],
     )
@@ -241,8 +243,8 @@ fn desktop_schema() -> Value {
 fn input_observation_ref_schema() -> Value {
     object(
         json!({
-            "observation_id": {"type": "string", "pattern": "^obs-[0-9a-f]{16}$"},
-            "frame_id": {"type": ["string", "null"], "pattern": "^frame-[0-9a-f]{16}$", "description": "Exact PNG frame for pointer/point focus; omit for semantic focus."}
+            "observation_id": {"type": "string"},
+            "frame_id": {"type": ["string", "null"], "description": "Exact PNG frame for pointer/point focus; omit for semantic focus."}
         }),
         &["observation_id"],
     )
@@ -252,8 +254,8 @@ fn accessibility_request_schema() -> Value {
     let scopes = AccessibilityScope::ALL.map(|scope| scope.as_str());
     let mut search = object(
         json!({
-            "name": {"type": "string", "pattern": ".*\\S.*", "maxLength": MAX_QUERY_LENGTH},
-            "role": {"type": "string", "pattern": ".*\\S.*", "maxLength": MAX_QUERY_LENGTH},
+            "name": {"type": "string"},
+            "role": {"type": "string"},
             "exact": {"type": "boolean", "default": false},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
             "max_nodes": {"type": "integer", "minimum": 1, "maximum": MAX_TREE_NODES, "default": 500},
@@ -265,7 +267,7 @@ fn accessibility_request_schema() -> Value {
     let mut schema = object(
         json!({
             "scope": {"type": "string", "enum": scopes, "default": AccessibilityScope::default().as_str()},
-            "query": {"type": "string", "pattern": ".*\\S.*", "maxLength": MAX_QUERY_LENGTH},
+            "query": {"type": "string"},
             "search": search,
             "limits": object(json!({
                 "text_limit": {"anyOf": [
@@ -283,7 +285,6 @@ fn accessibility_request_schema() -> Value {
 }
 
 fn act_operation_schema() -> Value {
-    let key_chord_pattern = key_chord_pattern();
     json!({
         "oneOf": [
         object(json!({
@@ -305,21 +306,21 @@ fn act_operation_schema() -> Value {
         }), &["type", "action"]),
         object(json!({
             "type": {"const": "semantic"},
-            "element_id": {"type": "string", "pattern": "^e-[0-9a-f]{16}$"},
+            "element_id": {"type": "string"},
             "action": semantic_action_schema()
         }), &["type", "element_id", "action"]),
         object(json!({
              "type": {"const": "keyboard"},
               "focus": keyboard_focus_schema(),
                "events": {"type": "array", "minItems": 1, "maxItems": MAX_KEYBOARD_EVENTS, "items": {"oneOf": [
-                  action_object("press", json!({"key": {"type": "string", "pattern": key_chord_pattern, "maxLength": MAX_QUERY_LENGTH}}), &["key"]),
-                  action_object("type", json!({"text": {"type": "string", "minLength": 1, "maxLength": MAX_KEYBOARD_TRANSACTION_TEXT, "pattern": "^[^\\u0000]+$"}}), &["text"])
+                  action_object("press", json!({"key": {"type": "string", "description": "e.g. ctrl+shift+a, F2, Return, comma"}}), &["key"]),
+                  action_object("type", json!({"text": {"type": "string"}}), &["text"])
               ]}}
          }), &["type", "events"]),
         object(json!({
              "type": {"const": "paste"},
               "focus": keyboard_focus_schema(),
-               "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT_LIMIT, "pattern": "^[^\\u0000]+$"}
+               "text": {"type": "string"}
         }), &["type", "text"])
     ]})
 }
@@ -335,7 +336,7 @@ fn keyboard_focus_schema() -> Value {
             object(json!({"type": {"const": "point"}, "x": coordinate_schema(), "y": coordinate_schema()}), &["type", "x", "y"]),
             object(json!({
                 "type": {"const": "semantic"},
-                "element_id": {"type": "string", "pattern": "^e-[0-9a-f]{16}$"}
+                "element_id": {"type": "string"}
             }), &["type", "element_id"])
         ]
     })
@@ -345,33 +346,33 @@ fn semantic_action_schema() -> Value {
     json!({"oneOf": [
         action_object("invoke", json!({}), &[]),
         action_object("focus", json!({}), &[]),
-        action_object("named", json!({"name": {"type": "string", "pattern": ".*\\S.*", "maxLength": MAX_QUERY_LENGTH}}), &["name"]),
-        action_object("set_value", json!({"value": {"type": "string", "maxLength": MAX_TEXT_LIMIT}}), &["value"])
+        action_object("named", json!({"name": {"type": "string"}}), &["name"]),
+        action_object("set_value", json!({"value": {"type": "string"}}), &["value"])
     ]})
 }
 
 fn wait_condition_schema() -> Value {
     json!({
         "oneOf": [
-        action_object("frame_advanced", json!({"after_frame_id": {"type": "string", "pattern": "^frame-[0-9a-f]{16}$"}}), &["after_frame_id"]),
-        action_object("frame_changed", json!({"after_frame_id": {"type": "string", "pattern": "^frame-[0-9a-f]{16}$"}}), &["after_frame_id"]),
+        action_object("frame_advanced", json!({"after_frame_id": {"type": "string"}}), &["after_frame_id"]),
+        action_object("frame_changed", json!({"after_frame_id": {"type": "string"}}), &["after_frame_id"]),
         action_object("frame_stable", json!({"for_ms": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_STABLE_MS}}), &["for_ms"]),
-        action_object("accessibility_advanced", json!({"after_observation_id": {"type": "string", "pattern": "^obs-[0-9a-f]{16}$"}}), &["after_observation_id"]),
+        action_object("accessibility_advanced", json!({"after_observation_id": {"type": "string"}}), &["after_observation_id"]),
         action_object("element_state", json!({
-            "observation_id": {"type": "string", "pattern": "^obs-[0-9a-f]{16}$"},
-            "element_id": {"type": "string", "pattern": "^e-[0-9a-f]{16}$"},
-            "state": {"type": "string", "pattern": ".*\\S.*", "maxLength": MAX_QUERY_LENGTH}
+            "observation_id": {"type": "string"},
+            "element_id": {"type": "string"},
+            "state": {"type": "string"}
         }), &["observation_id", "element_id", "state"]),
         action_object("element_value", json!({
-            "observation_id": {"type": "string", "pattern": "^obs-[0-9a-f]{16}$"},
-            "element_id": {"type": "string", "pattern": "^e-[0-9a-f]{16}$"},
-            "value": {"type": "string", "maxLength": MAX_TEXT_LIMIT}
+            "observation_id": {"type": "string"},
+            "element_id": {"type": "string"},
+            "value": {"type": "string"}
         }), &["observation_id", "element_id", "value"]),
         action_object("window_opened", json!({
-            "desktop_id": {"type": "string", "pattern": "^[^\\s]+$", "description": "Exact installed desktop ID, with or without the .desktop suffix."}
+            "desktop_id": {"type": "string", "description": "Exact installed desktop ID, with or without the .desktop suffix."}
         }), &["desktop_id"]),
         action_object("window_closed", json!({
-            "window_instance_id": {"type": "string", "pattern": "^win-[0-9a-f]{16}$"}
+            "window_instance_id": {"type": "string"}
         }), &["window_instance_id"]),
         action_object("human_idle", json!({}), &[])
     ]})
@@ -382,13 +383,7 @@ fn window_action_names() -> [&'static str; 5] {
 }
 
 fn coordinate_schema() -> Value {
-    json!({"type": "number", "minimum": 0})
-}
-
-fn key_chord_pattern() -> String {
-    format!(
-        r"^\s*[^\s+](?:[^+]*[^\s+])?(?:\s*\+\s*[^\s+](?:[^+]*[^\s+])?){{0,{MAX_KEYBOARD_MODIFIERS}}}\s*$"
-    )
+    json!({"type": "number"})
 }
 
 fn action_object(kind: &str, properties: Value, required: &[&str]) -> Value {
