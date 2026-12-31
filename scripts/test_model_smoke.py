@@ -41,14 +41,11 @@ def trace():
 
     return [
         tool("skill", {"id": "computer-use-mcp"}),
+        tool("computer_use_launch_application", {"desktop": "background"}),
+        tool("computer_use_act", {}),
         tool(
-            "computer_use_dispatch",
-            {"action": "launch_application", "arguments": {"desktop": "background"}},
-        ),
-        tool("computer_use_dispatch", {"action": "act", "arguments": {}}),
-        tool(
-            "computer_use_dispatch",
-            {"action": "observe", "arguments": {}},
+            "computer_use_observe",
+            {},
             'Desktop: background\nvalue="exact smoke text"',
             [
                 {
@@ -71,6 +68,7 @@ def trace():
             },
         },
         {"type": "text", "part": {"text": "Done", "time": {"end": 1}}},
+        {"type": "step_finish", "part": {"reason": "stop"}},
     ]
 
 
@@ -80,19 +78,17 @@ def history_trace(events):
         if event["type"] != "tool_use" or event["part"]["tool"] == "skill":
             continue
         part = event["part"]
+        action = part["tool"].removeprefix("computer_use_")
         start = {
             "event": "started",
             "call_id": f"call-{len(records)}",
             "connection_id": "connection-1",
             "started_at_ms": 1,
-            "tool": part["tool"].removeprefix("computer_use_"),
+            "tool": action,
+            "action": action,
+            "desktop": "background",
+            "request": {},
         }
-        if "action" in part["state"]["input"]:
-            start.update(
-                action=part["state"]["input"]["action"],
-                desktop="background",
-                request={},
-            )
         records.append(start)
         records.append(
             {
@@ -136,7 +132,7 @@ class ModelSmokeEvidence(unittest.TestCase):
         self.assertFalse(report["task_complete"])
         self.assertEqual(report["verification_scope"], "editor_readback_only")
         self.assertIn("calculator_arithmetic", report["unverified_capabilities"])
-        self.assertEqual(report["model_assessment"], events[-1]["part"]["text"])
+        self.assertEqual(report["model_assessment"], events[-2]["part"]["text"])
 
     @unittest.skipUnless(
         shutil.which("bun"), "optional provider JSONC check requires Bun"
@@ -157,7 +153,7 @@ class ModelSmokeEvidence(unittest.TestCase):
 
     def test_verified_trace_and_task_token_totals(self):
         events = trace()
-        events.insert(-1, copy.deepcopy(events[-2]))
+        events.insert(-2, copy.deepcopy(events[-3]))
         report = smoke.summarize(events, "exact smoke text")
         self.assertTrue(report["exact_readback"])
         self.assertEqual(
@@ -195,7 +191,7 @@ class ModelSmokeEvidence(unittest.TestCase):
     def test_foreground_or_implicit_route_is_rejected(self):
         for arguments in [{}, {"desktop": "foreground"}]:
             events = trace()
-            events[1]["part"]["state"]["input"]["arguments"] = arguments
+            events[1]["part"]["state"]["input"] = arguments
             with self.assertRaisesRegex(AssertionError, "non-background"):
                 smoke.summarize(events, "exact smoke text")
 
@@ -214,7 +210,7 @@ class ModelSmokeEvidence(unittest.TestCase):
 
     def test_takeover_recovery_requires_real_refusal_wait_and_fresh_observation(self):
         events = trace()
-        events[1]["part"]["state"]["input"]["arguments"]["desktop"] = "foreground"
+        events[1]["part"]["state"]["input"]["desktop"] = "foreground"
         events[3]["part"]["state"]["output"] = (
             'Desktop: foreground\nvalue="exact smoke text"'
         )
@@ -223,14 +219,9 @@ class ModelSmokeEvidence(unittest.TestCase):
             status="error", error="Code: HumanInputBusy\nOutcome: not_started"
         )
         idle = copy.deepcopy(events[1])
+        idle["part"]["tool"] = "computer_use_wait_for"
         idle["part"]["state"].update(
-            input={
-                "action": "wait_for",
-                "arguments": {
-                    "condition": {"type": "human_idle"},
-                    "timeout_ms": 120000,
-                },
-            },
+            input={"condition": {"type": "human_idle"}, "timeout_ms": 120000},
             output="Wait: human_idle satisfied=false reason=physical_monitor_unavailable",
             time={"start": 0, "end": 60000},
         )
@@ -277,7 +268,7 @@ class ModelSmokeEvidence(unittest.TestCase):
             ),
         ]:
             with self.subTest(action=action, status=status, error=error):
-                part["state"]["input"]["action"] = action
+                part["tool"] = f"computer_use_{action}"
                 part["state"].update(status=status, error=error)
                 self.assertFalse(smoke.human_input_busy(part))
 
@@ -339,11 +330,11 @@ class ModelSmokeEvidence(unittest.TestCase):
     def test_invalid_calls_preserve_privacy_without_losing_history(self):
         events = trace()
         invalid = copy.deepcopy(events[2])
-        invalid["part"]["state"] = {"input": {"action": "invented_action", "arguments": {}}, "status": "error"}
+        invalid["part"]["state"] = {"input": {"operation": "invented"}, "status": "error"}
         events.insert(-1, invalid)
         records = history_trace(events)
         for record in records[-2:]:
-            for key in ("action", "desktop", "request"):
+            for key in ("desktop", "request"):
                 record.pop(key, None)
         records[-1]["result"] = {"code": "invalid_arguments", "outcome": "not_started"}
         smoke.verify_history(events, records, "exact smoke text", "editor")

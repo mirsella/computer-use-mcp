@@ -22,6 +22,7 @@ Usage:
 Commands:
   init          Ask KDE to approve one monitor and save its restore token.
   mcp           Serve six tools over stdio; --compact-tools exposes help/dispatch instead.
+                Results are text and images; --structured-results adds JSON for programs.
   call FILE     Execute a call object or an array through one stateful desktop broker; use - for stdin.
   history       Print bounded call history as JSONL.
   doctor        Report Wayland, portal, PipeWire, AT-SPI, and input prerequisites without prompting.
@@ -113,16 +114,19 @@ pub async fn run(arguments: impl IntoIterator<Item = String>) -> Result<(), CliE
             run_calls(&arguments[1]).await
         }
         "mcp" => {
-            let compact = match arguments.get(1).map(String::as_str) {
-                None => false,
-                Some("--compact-tools") if arguments.len() == 2 => true,
-                _ => {
-                    return Err(CliError::InvalidArguments(
-                        "mcp accepts only --compact-tools".to_owned(),
-                    ));
+            let mut options = crate::broker::ServeOptions::default();
+            for flag in &arguments[1..] {
+                match flag.as_str() {
+                    "--compact-tools" => options.compact_tools = true,
+                    "--structured-results" => options.structured_results = true,
+                    _ => {
+                        return Err(CliError::InvalidArguments(
+                            "mcp accepts only --compact-tools and --structured-results".to_owned(),
+                        ));
+                    }
                 }
-            };
-            crate::broker::serve_stdio(compact).await
+            }
+            crate::broker::serve_stdio(options).await
         }
         "__desktop_worker" => run_worker(&arguments, false).await,
         "__background_worker" => run_worker(&arguments, true).await,

@@ -29,7 +29,7 @@ class Client:
             command is not None if native_runner is None else native_runner
         )
         if command is None:
-            command = [binary, "mcp"]
+            command = [binary, "mcp", "--structured-results"]
             if compact:
                 command.append("--compact-tools")
         self.process = subprocess.Popen(
@@ -443,7 +443,7 @@ def main():
             binary_directory + os.pathsep + environment.get("PATH", "")
         )
         client = Client(
-            command=[runner],
+            command=[runner, "--", "computer-use-mcp", "mcp", "--structured-results"],
             env=environment,
             desktop="background",
         )

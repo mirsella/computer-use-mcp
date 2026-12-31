@@ -309,8 +309,8 @@ python3 -B scripts/bench-desktops.py \
 ```
 
 The default is the eager direct-tool surface used by the initial comparison.
-Pass `--ours-transport compact` to measure our plugin's default help/dispatch
-surface, including its inline common-operation templates. This applies to our
+Pass `--ours-transport compact` to measure the help/dispatch surface that Codex
+uses, including its inline common-operation templates. This applies to our
 selected checkouts; upstream remains on its native direct surface. Keep the
 transport explicit when comparing runs: reducing catalog overhead is an
 interface improvement, not a backend CPU-speed claim.
@@ -441,9 +441,9 @@ npm test
 ```
 
 CI runs formatting, Clippy, and Rust tests on Ubuntu 24.04, then tests the
-extracted package's OpenCode permissions, Codex registration, direct/compact
-MCP discovery, and dispatch validation without a desktop. It uploads the
-tested tarball and `SHA256SUMS` as the `npm-package` artifact.
+extracted package's OpenCode and Codex registration, direct/compact MCP
+discovery, and dispatch validation without a desktop. It uploads the tested
+tarball and `SHA256SUMS` as the `npm-package` artifact.
 
 Push the versioned source commit to `main` for 2.x, or to
 `release/opencode-v1` for 1.x, and wait for CI. Dispatch `release.yml` from

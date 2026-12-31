@@ -28,7 +28,10 @@ fn cli_help_version_and_errors_are_truthful() {
 
 #[test]
 fn idle_mcp_never_initializes_a_desktop_and_background_worker_requires_proof() {
-    for arguments in [vec!["mcp"], vec!["mcp", "--compact-tools"]] {
+    for arguments in [
+        vec!["mcp"],
+        vec!["mcp", "--compact-tools", "--structured-results"],
+    ] {
         let idle = run(&arguments);
         assert!(idle.status.success(), "{}", text(&idle.stderr));
         assert!(idle.stdout.is_empty());

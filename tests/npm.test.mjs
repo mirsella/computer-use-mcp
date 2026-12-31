@@ -36,19 +36,14 @@ test("Codex packages the same standalone server and canonical skill", async () =
     assert.ok(manifest.files.includes(file), `${file} must ship in the tarball`);
 });
 
-async function configure(options = {}, permissions = [], existing, listAgents = async () => ({data:[{permissions}]})) {
+async function configure(options = {}, existing) {
   let server = existing;
   const skills = [];
-  let transform;
-  let prompt;
   const editor = {get: () => existing, set: (_name, value) => {server = value;}};
   await plugin.setup({ options,
-    agent: {list: listAgents},
-    mcp: {transform: async fn => {transform=fn; fn(editor);}, reload: async () => transform(editor)},
-    session: {hook: async (_name, fn) => {prompt=fn;}},
+    mcp: {transform: async fn => fn(editor)},
     skill: {transform: async fn => fn({add: skill => skills.push(skill)})},
   });
-  await prompt?.();
   return {server, skills};
 }
 test("Codex entry point starts the server with the recovered session environment", async () => {
@@ -65,7 +60,7 @@ test("OpenCode plugin registers the Rust server and canonical skill only", async
   assert.deepEqual(Object.keys(manifest.exports).sort(), [".", "./server"]);
   assert.ok(!manifest.files.some(path => /^(agent|client)\.mjs$/.test(path)));
   const {server, skills} = await configure();
-  assert.deepEqual(server.command, ["bash", launcher, "mcp", "--compact-tools"]);
+  assert.deepEqual(server.command, ["bash", launcher, "mcp"]);
   assert.equal(server.timeout.execution,150000);
   assert.equal(server.codemode,false);
   assert.equal(skills.length,1);
@@ -140,16 +135,9 @@ test("disablement, custom MCPs and invalid options", async () => {
   assert.equal(disabled.server.disabled,true);
   await assert.rejects(configure({enabled:"yes"}),/boolean/);
   const existing={type:"local",command:["custom","mcp"],disabled:false};
-  assert.strictEqual((await configure({},[],existing)).server,existing);
-});
-test("direct tools and custom registrations do not wait on agent catalogs", async () => {
-  const catalog = () => { throw new Error("agent catalog must not be read"); };
-  const direct = await configure({compactTools:false}, [], undefined, catalog);
-  assert.deepEqual(direct.server.command, ["bash", launcher, "mcp"]);
-  const custom = {type:"local", command:["custom","mcp"], disabled:false};
-  const existing = await configure({}, [], custom, catalog);
-  assert.strictEqual(existing.server, custom);
-  assert.equal(existing.skills.length, 1);
+  const custom=await configure({},existing);
+  assert.strictEqual(custom.server,existing);
+  assert.equal(custom.skills.length,1);
 });
 
 test("bundled executable has the package version", async () => {
@@ -157,16 +145,7 @@ test("bundled executable has the package version", async () => {
   assert.equal(execFileSync(binary, ["version"], { encoding: "utf8" }).trim(), manifest.version);
 });
 
-test("native per-tool rules select direct tools", async () => {
-  for (const action of ["computer_use_act","computer_use_observe","computer_use_a*"]) {
-    const {server}=await configure({},[{action,resource:"*",effect:"ask"}]);
-    assert.deepEqual(server.command, ["bash", launcher, "mcp"]);
-  }
-  const {server}=await configure({},[{action:"computer_use_*",resource:"*",effect:"ask"}]);
-  assert.equal(server.command.at(-1),"--compact-tools");
-});
-
-async function connect(t, compact, protocolVersion = "2025-11-25") {
+async function connect(t, flags = [], protocolVersion = "2025-11-25") {
   const env = { ...process.env };
   const state = await mkdtemp(join(tmpdir(), "computer-use-mcp-history-"));
   env.XDG_STATE_HOME = state;
@@ -174,7 +153,7 @@ async function connect(t, compact, protocolVersion = "2025-11-25") {
   for (const key of ["WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE"]) {
     delete env[key];
   }
-  const child = spawn(binary, compact ? ["mcp", "--compact-tools"] : ["mcp"], { cwd: state, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(binary, ["mcp", ...flags], { cwd: state, env, stdio: ["pipe", "pipe", "pipe"] });
   await once(child, "spawn");
   const closed = once(child, "close");
   t.after(async () => {
@@ -218,8 +197,8 @@ async function connect(t, compact, protocolVersion = "2025-11-25") {
 }
 
 test("compact MCP discovers action references and preserves direct validation without a desktop", { timeout: 15_000 }, async (t) => {
-  const direct = await connect(t, false);
-  const compact = await connect(t, true);
+  const direct = await connect(t, ["--structured-results"]);
+  const compact = await connect(t, ["--compact-tools", "--structured-results"]);
   const { result: { tools } } = await direct.request("tools/list");
   assert.deepEqual(tools.map((tool) => tool.name), [
     "list_desktop", "launch_application", "activate_window", "observe", "act", "wait_for",
@@ -276,22 +255,27 @@ test("compact MCP discovers action references and preserves direct validation wi
   await compact.close();
 });
 
-test("compact responses honor the negotiated protocol", { timeout: 15_000 }, async (t) => {
-  const client = await connect(t, true, "2025-03-26");
-  for (const [name, args] of [
-    ["help", { action: "unknown" }],
-    ["dispatch", { action: "act", arguments: {} }],
+test("results stay text only unless a program asks and the protocol allows it", { timeout: 15_000 }, async (t) => {
+  for (const [flags, protocol] of [
+    [["--compact-tools"], "2025-11-25"],
+    [["--compact-tools", "--structured-results"], "2025-03-26"],
   ]) {
-    const { result } = await client.request("tools/call", { name, arguments: args });
-    assert.equal(result.isError, true);
-    assert.equal(result.structuredContent, undefined);
-    assert.ok(result.content[0].text);
+    const client = await connect(t, flags, protocol);
+    for (const [name, args] of [
+      ["help", { action: "unknown" }],
+      ["dispatch", { action: "act", arguments: {} }],
+    ]) {
+      const { result } = await client.request("tools/call", { name, arguments: args });
+      assert.equal(result.isError, true);
+      assert.equal(result.structuredContent, undefined);
+      assert.match(result.content[0].text, /Outcome: not_started/);
+    }
+    await client.close();
   }
-  await client.close();
 });
 
 test("public call history records compact validation and protocol errors without contents", { timeout: 15_000 }, async (t) => {
-  const client = await connect(t, true, "2025-03-26");
+  const client = await connect(t, ["--compact-tools"], "2025-03-26");
   const secret = "private request contents";
   await client.request("tools/call", { name: "help", arguments: {} });
   await client.request("tools/call", { name: "dispatch", arguments: { action: "act", arguments: { text: secret } } });

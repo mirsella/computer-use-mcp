@@ -3,7 +3,16 @@
 This is the caller-facing guide for `computer-use-mcp mcp`. The server exposes
 six operations: `list_desktop`, `launch_application`, `activate_window`,
 `observe`, `act`, and `wait_for`. Plain `mcp` exposes them as direct tools.
-`mcp --compact-tools` exposes only `help` and `dispatch` over the same broker.
+`mcp --compact-tools` exposes only `help` and `dispatch` over the same broker,
+for hosts that load every tool schema up front and cannot search tools.
+
+Results are text plus images. `mcp --structured-results` also returns each
+result as `structuredContent`, for programs. Do not pass it for a model: Codex
+and Claude Code can show the model that JSON in place of the text, and Codex
+models that run outside its Code Mode then lose the screenshot. The text
+carries the IDs, outcome, and recovery a model needs; structured fields
+described below need the flag. The CLI `call` command always prints structured
+results.
 
 - `help {}` lists operation names. `help {"action":"observe"}` returns that
   operation's description and a compact reference in one text block, without
@@ -76,12 +85,9 @@ authority rules described below.
 
 The npm package includes the precompiled Linux x64 server. With OpenCode 1.18
 or newer, add `"@mirsella/computer-use-mcp"` to the `plugin` array and
-restart OpenCode. The plugin registers compact tools and the bundled skill.
-Per-tool `permission` or `tools` rules at global or agent scope select direct
-tools automatically; broad `computer_use_*` rules apply in either mode.
-The plugin option `compactTools: false` also selects direct tools. Explicit
-`mcp.computer_use` settings take precedence over plugin defaults. Manually
-configured compact servers require dispatcher-wide permissions.
+restart OpenCode. The plugin registers the six tools and the bundled skill.
+Explicit `mcp.computer_use` settings take precedence over plugin defaults.
+Manually configured compact servers require dispatcher-wide permissions.
 
 Alternatively, register the package as a stdio MCP server with a `90000`
 millisecond timeout. Choose permissions for your host; this example asks before

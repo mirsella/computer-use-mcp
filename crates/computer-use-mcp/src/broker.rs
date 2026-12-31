@@ -698,9 +698,20 @@ fn worker_failure(error: impl std::fmt::Display, mutation: bool) -> RuntimeError
     error
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ServeOptions {
+    /// Expose help/dispatch instead of one tool per operation.
+    pub compact_tools: bool,
+    /// Send `structuredContent` beside the text. Codex and Claude Code can
+    /// show it to the model in place of the text, and Codex models outside its
+    /// Code Mode then lose the screenshot, so only programs should ask for it.
+    pub structured_results: bool,
+}
+
 struct McpServer {
     broker: Arc<DesktopBroker>,
     tools: &'static [Tool],
+    structured_results: bool,
 }
 
 impl ServerHandler for McpServer {
@@ -740,7 +751,6 @@ impl ServerHandler for McpServer {
                         .expect("every advertised action has a compact reference"),
                     None => json!({"actions": TOOL_NAMES}).to_string(),
                 };
-                // One text copy: hosts may also serialize structuredContent into context.
                 CallToolResult::success(vec![ContentBlock::text(text)])
             }
             Ok(McpCall::Dispatch { action, arguments }) => {
@@ -751,11 +761,12 @@ impl ServerHandler for McpServer {
             Err(error) => tool_error_result(&error),
         };
         record.finish(&result);
-        Ok(for_protocol(result, supports_structured_content(&context)).into())
+        let structured = self.structured_results && supports_structured_content(&context);
+        Ok(for_protocol(result, structured).into())
     }
 }
 
-pub async fn serve_stdio(compact_tools: bool) -> Result<(), CliError> {
+pub async fn serve_stdio(options: ServeOptions) -> Result<(), CliError> {
     let mut broker = DesktopBroker::new()?;
     // The stdio transport can outlive the host project.
     broker.launch_dir = Some(std::env::current_dir().map_err(|error| {
@@ -767,11 +778,12 @@ pub async fn serve_stdio(compact_tools: bool) -> Result<(), CliError> {
     let broker = Arc::new(broker);
     let server = McpServer {
         broker: Arc::clone(&broker),
-        tools: if compact_tools {
+        tools: if options.compact_tools {
             compact_tool_definitions()
         } else {
             tool_definitions()
         },
+        structured_results: options.structured_results,
     };
     let result = match server.serve(rmcp::transport::stdio()).await {
         Ok(service) => service

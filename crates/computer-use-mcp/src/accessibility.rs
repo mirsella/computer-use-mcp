@@ -7598,6 +7598,15 @@ fn wait_output_with_evidence(
         text.push('\n');
         text.push_str(&changed_line);
     }
+    if let (WaitCondition::WindowOpened { .. }, Some(target)) = (&condition, target) {
+        text.push_str(&format!(
+            "\nOpened window target=app_instance_id={} window_instance_id={}\nThis target has no accessibility tree. To read or act on elements, get the AT-SPI target from list_desktop scope=windows.",
+            target.app_instance_id, target.window_instance_id
+        ));
+    }
+    if let Some(observation_id) = wait_evidence.observation_id {
+        text.push_str(&format!("\nObservation ID: {observation_id}"));
+    }
     let kind = if satisfied {
         match &condition {
             WaitCondition::HumanIdle => unreachable!("human_idle has a separate evidence renderer"),
@@ -9305,6 +9314,43 @@ pub(crate) mod tests {
         assert_eq!(
             output.structured_content.expect("structured wait evidence")["evidence"]["frame_id"],
             frame_id
+        );
+    }
+
+    #[test]
+    fn wait_text_names_the_opened_window_and_new_observation() {
+        let target = TargetRef {
+            app_instance_id: "app-0000000000000001".into(),
+            window_instance_id: "win-0000000000000002".into(),
+        };
+        let opened = wait_output(
+            Some(&target),
+            WaitCondition::WindowOpened {
+                desktop_id: "org.example.App".into(),
+            },
+            true,
+            "opened",
+        );
+        assert!(opened.text.contains(
+            "target=app_instance_id=app-0000000000000001 window_instance_id=win-0000000000000002"
+        ));
+
+        let changed = wait_output_with_evidence(
+            Some(&target),
+            WaitCondition::AccessibilityAdvanced {
+                after_observation_id: "obs-0000000000000001".into(),
+            },
+            true,
+            "changed",
+            WaitEvidence {
+                observation_id: Some("obs-0000000000000002"),
+                ..WaitEvidence::default()
+            },
+        );
+        assert!(
+            changed
+                .text
+                .contains("Observation ID: obs-0000000000000002")
         );
     }
 

@@ -82,9 +82,14 @@ the root export). Codex reads the plugin and MCP manifests. Both integrations
 launch the same packaged Rust executable.
 
 The server runs independently of OpenCode. Any stdio MCP host can launch
-`computer-use-mcp mcp --compact-tools` for help/dispatch, or omit
-`--compact-tools` for the six direct tools. No host-specific hooks or session
-fields are needed.
+`computer-use-mcp mcp` for the six tools. Add `--compact-tools` to expose
+`help` and `dispatch` instead, for hosts that load every tool schema up front
+and cannot search tools. No host-specific hooks or session fields are needed.
+
+Results are text plus images. Codex and Claude Code can show a model the JSON
+copy of a result in place of its text, so the server leaves that copy out. In
+Codex, models that run outside its Code Mode would also lose the screenshot.
+Programs that parse results can request the copy with `--structured-results`.
 
 The native server reaches the compositor, portal, and session bus through the
 environment it inherits. A host started by a service manager (T3, a systemd
@@ -140,20 +145,15 @@ session variables the server needs for input when the harness lacks them, such a
 service-started `opencode serve`.
 It is enabled by default.
 
-When enabled, the model sees `computer_use_help` and
-`computer_use_dispatch`. Help lists operation names or returns one
-operation's compact argument reference; dispatch executes it through the same validation
-and desktop broker. The skill loads on demand.
+When enabled, the model gets one native tool per operation, such as
+`computer_use_observe` and `computer_use_act`, so permission rules can name each
+one. The tools stay outside Code Mode because the agent has to look at each
+screenshot before it acts. The skill loads on demand.
 
 Settings:
 
 - `enabled` (default `true`): start the server and load the skill. Set it to
   `false` to disable both. An explicit `mcp.servers.computer_use` entry takes precedence.
-- `compactTools` (default `true`): keep the two compact tools instead of the
-  six direct tools. The plugin switches to direct tools on its own when
-  permission or tool rules, including agent-specific rules, name single
-  `computer_use_*` tools, so those policies keep working. Set it to `false`
-  to always use direct tools.
 
 Quit and restart OpenCode after adding or updating the plugin.
 

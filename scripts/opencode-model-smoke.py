@@ -16,16 +16,20 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 MUTATIONS = {"launch_application", "activate_window", "act"}
-DESKTOP_ACTIONS = MUTATIONS | {"list_desktop", "observe", "wait_for"}
+OPERATIONS = {
+    f"computer_use_{name}": name
+    for name in MUTATIONS | {"list_desktop", "observe", "wait_for"}
+}
+
+
+def operation(part):
+    """The desktop operation a tool call ran, or None for other tools."""
+    return OPERATIONS.get(part["tool"])
 
 
 def human_input_busy(part):
     state = part["state"]
-    if (
-        part["tool"] != "computer_use_dispatch"
-        or state["status"] != "error"
-        or state["input"]["action"] not in MUTATIONS
-    ):
+    if state["status"] != "error" or operation(part) not in MUTATIONS:
         return False
     lines = (state.get("output", "") + "\n" + str(state.get("error", ""))).splitlines()
     # The renderer's footer follows the message, which may quote arbitrary text.
@@ -64,11 +68,12 @@ def summarize(events, phrase, task="editor"):
         for part in calls
     ), "computer-use skill was not loaded"
     errors, waits, actions = [], [], set()
-    dispatches = []
+    operations = []
     other = "foreground" if desktop == "background" else "background"
     for part in calls:
         tool, state = part["tool"], part["state"]
-        assert tool in {"skill", "computer_use_help", "computer_use_dispatch"}, tool
+        action, args = operation(part), state["input"]
+        assert tool == "skill" or action, tool
         assert state["status"] in {"completed", "error"}, "unfinished tool call"
         output = state.get("output", "")
         assert f"Desktop: {other}" not in output, f"unexpected {other} result"
@@ -80,9 +85,8 @@ def summarize(events, phrase, task="editor"):
                     "error": state.get("error", output),
                 }
             )
-        if tool != "computer_use_dispatch":
+        if not action:
             continue
-        action, args = state["input"]["action"], state["input"]["arguments"]
         if action in {"list_desktop", "launch_application"} or (
             action == "wait_for"
             and "target" not in args
@@ -90,17 +94,17 @@ def summarize(events, phrase, task="editor"):
         ):
             default = "foreground" if desktop == "foreground" else None
             assert args.get("desktop", default) == desktop, (
-                f"non-{desktop} call: {state['input']}"
+                f"non-{desktop} call: {action} {args}"
             )
         actions.add(action)
-        dispatches.append(part)
+        operations.append(part)
         if action == "wait_for":
             waits.append(output)
     assert "launch_application" in actions and "act" in actions, (
         "editor task was not attempted"
     )
-    final = dispatches[-1]["state"]
-    assert final["input"]["action"] == "observe", (
+    final = operations[-1]["state"]
+    assert operation(operations[-1]) == "observe", (
         "verification must be the final desktop operation"
     )
     assert f"Desktop: {desktop}" in final["output"]
@@ -115,12 +119,11 @@ def summarize(events, phrase, task="editor"):
     image = base64.b64decode(image_uri.removeprefix(prefix), validate=True)
     assert image.startswith(b"\x89PNG\r\n\x1a\n"), "invalid screenshot"
     finishes = [event["part"] for event in events if event["type"] == "step_finish"]
-    completed_text = (
-        events[-1].get("type") == "text"
-        and events[-1].get("part", {}).get("time", {}).get("end") is not None
-    )
+    answers = [event["part"] for event in events if event["type"] == "text"]
     assert not any(event.get("type") == "error" for event in events), "model transport failed"
-    assert completed_text, "model did not finish normally"
+    assert answers and finishes[-1].get("reason") == "stop", (
+        "model did not finish normally"
+    )
     tokens = collections.Counter()
     for part in finishes:
         usage = part.get("tokens", {})
@@ -129,9 +132,8 @@ def summarize(events, phrase, task="editor"):
         for key in ("read", "write"):
             tokens[f"cache_{key}"] += usage.get("cache", {}).get(key, 0)
     repeated = collections.Counter(
-        json.dumps(part["state"]["input"], sort_keys=True)
-        for part in calls
-        if part["tool"] == "computer_use_dispatch"
+        json.dumps([part["tool"], part["state"]["input"]], sort_keys=True)
+        for part in operations
     )
     report = {
         "session_id": events[0].get("sessionID"),
@@ -155,46 +157,43 @@ def summarize(events, phrase, task="editor"):
                 "calculator_arithmetic", "window_controls", "target_window_crop",
                 "semantic_actions", "pointer_gestures", "keyboard_and_paste", "waits",
             ],
-            model_assessment=events[-1]["part"]["text"],
+            model_assessment=answers[-1]["text"],
         )
     if desktop == "foreground":
         busy = next(
-            (i for i, part in enumerate(dispatches) if human_input_busy(part)), None
+            (i for i, part in enumerate(operations) if human_input_busy(part)), None
         )
         assert busy is not None, "no actual HumanInputBusy tool refusal observed"
         idle = next(
             (
                 i
-                for i, part in enumerate(dispatches)
-                if part["state"]["input"]["action"] == "wait_for"
-                and part["state"]["input"]["arguments"]["condition"]["type"]
-                == "human_idle"
+                for i, part in enumerate(operations)
+                if operation(part) == "wait_for"
+                and part["state"]["input"]["condition"]["type"] == "human_idle"
             ),
             None,
         )
         assert idle is not None, "model did not wait for human_idle"
         assert idle > busy, "idle wait did not follow the refusal"
-        idle_state = dispatches[idle]["state"]
+        idle_state = operations[idle]["state"]
         assert (
             idle_state["status"] == "completed"
             and "physical_monitor_unavailable" in idle_state["output"]
         ), "an isolated runner must not claim physical hardware idle"
         assert not any(
-            part["state"]["input"]["action"] in MUTATIONS
-            for part in dispatches[busy + 1 : idle]
+            operation(part) in MUTATIONS for part in operations[busy + 1 : idle]
         ), "model retried a mutation before waiting"
         first_act = next(
             (
                 i
-                for i, part in enumerate(dispatches)
-                if i > idle and part["state"]["input"]["action"] == "act"
+                for i, part in enumerate(operations)
+                if i > idle and operation(part) == "act"
             ),
             None,
         )
         assert first_act is not None, "model did not resume input after waiting"
         assert any(
-            part["state"]["input"]["action"] == "observe"
-            for part in dispatches[idle + 1 : first_act]
+            operation(part) == "observe" for part in operations[idle + 1 : first_act]
         ), "model resumed input without a fresh observation"
         elapsed = (idle_state["time"]["end"] - idle_state["time"]["start"]) / 1000
         assert elapsed >= 59.5, f"quiet period returned too early: {elapsed}s"
@@ -208,8 +207,7 @@ def verify_history(events, records, phrase, task):
     calls = [
         event["part"]
         for event in events
-        if event["type"] == "tool_use"
-        and event["part"]["tool"] in {"computer_use_help", "computer_use_dispatch"}
+        if event["type"] == "tool_use" and operation(event["part"])
     ]
     assert calls, "no public computer-use calls to verify"
     grouped = collections.defaultdict(list)
@@ -232,25 +230,22 @@ def verify_history(events, records, phrase, task):
     )
     expected = collections.Counter(
         (
-            part["tool"].removeprefix("computer_use_"),
-            part["state"]["input"].get("action")
-            if part["state"]["input"].get("action") in DESKTOP_ACTIONS else None,
+            operation(part),
             "error" if part["state"]["status"] == "error" else "succeeded",
         )
         for part in calls
     )
     actual = collections.Counter(
-        (record["tool"], record.get("action"), record["status"]) for record in finished
+        (record["tool"], record["status"]) for record in finished
     )
     assert actual == expected, "history operations or outcomes differ from tool results"
     desktop = "foreground" if task == "takeover" else "background"
     for record in finished:
-        if record["tool"] == "dispatch":
-            if "request" not in record:
-                assert record["status"] == "error" and record.get("result", {}).get("code") == "invalid_arguments", "validated request metadata missing"
-                assert record["result"].get("outcome") == "not_started", "invalid arguments dispatched input"
-            else:
-                assert record["desktop"] == desktop, "incorrect public desktop route"
+        if "request" not in record:
+            assert record["status"] == "error" and record.get("result", {}).get("code") == "invalid_arguments", "validated request metadata missing"
+            assert record["result"].get("outcome") == "not_started", "invalid arguments dispatched input"
+        else:
+            assert record["desktop"] == desktop, "incorrect public desktop route"
     serialized = json.dumps(records)
     assert phrase not in serialized, "dummy text leaked into history"
     forbidden = {
@@ -431,18 +426,18 @@ class Processes:
 def read_providers(config):
     # debug config intentionally redacts headers and API keys; it cannot be
     # used as the source for another executable configuration.
-    return json.loads(
-        subprocess.check_output(
-            [
-                "bun",
-                "--eval",
-                "const config = Bun.JSONC.parse(await Bun.file(process.argv[1]).text()); "
-                "console.log(JSON.stringify(config.providers ?? {}));",
-                str(config),
-            ],
-            text=True,
-        )
+    providers = subprocess.check_output(
+        [
+            "bun",
+            "--eval",
+            "const config = Bun.JSONC.parse(await Bun.file(process.argv[1]).text()); "
+            "console.log(JSON.stringify(config.providers ?? {}));",
+            str(config),
+        ],
+        text=True,
     )
+    # The test runs with a private HOME, where ~ no longer finds key files.
+    return json.loads(providers.replace("{file:~/", f"{{file:{Path.home()}/"))
 
 
 def run(model, variant, timeout_seconds, provider_config, task="editor"):
@@ -534,8 +529,7 @@ def run(model, variant, timeout_seconds, provider_config, task="editor"):
                 "write the answer into an editable field. Use an AT-SPI target for buttons "
                 "or input, and only element IDs from the latest replacement observation. "
                 "Use desktop=background explicitly on discovery, launch and targetless "
-                "window-open waits. If an action name or shape is unclear, call help "
-                "without action to list the six names, then fetch the relevant schema. "
+                "window-open waits. "
                 "Finish after the successful readback; the last desktop action must be "
                 "observe with both views. Leave the private app for the runner to clean up."
             )

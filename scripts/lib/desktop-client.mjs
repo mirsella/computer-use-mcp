@@ -18,7 +18,7 @@ export class DesktopClient {
   #initialization; #initialized = false; #ended = false; #closing;
 
   constructor({ command = fileURLToPath(new URL("../../vendor/bin/computer-use-mcp", import.meta.url)),
-    args = ["mcp"], env = process.env, timeoutMs = 150_000, closeTimeoutMs = 35_000, onStderr } = {}) {
+    args = ["mcp", "--structured-results"], env = process.env, timeoutMs = 150_000, closeTimeoutMs = 35_000, onStderr } = {}) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new TypeError("timeoutMs must be positive");
     if (!Number.isSafeInteger(closeTimeoutMs) || closeTimeoutMs < 1) throw new TypeError("closeTimeoutMs must be positive");
     this.timeoutMs = timeoutMs;
