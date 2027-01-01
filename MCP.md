@@ -483,6 +483,13 @@ is accepted only when that fresh exact verification succeeds. Text replacement
 similarly skips a redundant focus request only after a fresh
 focused/non-defunct read, and still requires exact full-text readback.
 
+On Wayland, Qt (tested with 6.12.1) opens no dropdown until the app has received
+pointer or key input, yet its accessibility action reports success. For a combo
+box that takes no text and reports whether it is open, `act` therefore compares
+that state before and after. `effect=not_observed` with a note means it still
+read closed; observe again, and if it is still closed, click it using a
+screenshot.
+
 Keyboard keymap/device resolution precedes any semantic focus mutation,
 not just key emission. Typed text prefers physical keys; otherwise it can use
 negotiated EIS Text keysym events on the same exact seat. Both the physical

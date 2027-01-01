@@ -463,6 +463,7 @@ struct GeneratedActionResult {
     /// typing, if any. `None` means the legacy AT-SPI GrabFocus + verify ran
     /// (or the action took the mapped point path, which never consults it).
     focus_grace: Option<std::time::Duration>,
+    dropdown_was_open: Option<bool>,
 }
 
 /// Optional evidence attached to completed generated input. Bundled so the
@@ -473,6 +474,7 @@ struct InputEvidence {
     eis_region: Option<String>,
     focus_grace: Option<std::time::Duration>,
     paste_delivery: Option<&'static str>,
+    dropdown_was_open: Option<bool>,
 }
 /// One-shot, best-effort focus evidence from a click whose mapped point is
 /// inside the target's known KDE geometry. This permits unobservable focus
@@ -2392,11 +2394,11 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
         let windows_before = self.application_windows(&target)?;
         let action_result = match operation.clone() {
             ActOperation::Semantic { element_id, action } => {
-                let snapshot = match self
+                let (snapshot, dropdown_was_open) = match self
                     .element_action(&observation_id, &element_id, action, progress.as_ref())
                     .await
                 {
-                    Ok(snapshot) => snapshot,
+                    Ok(result) => result,
                     Err(error) => {
                         return Err(self
                             .uncertain_action_readback(error, &source_snapshot, progress.as_ref())
@@ -2412,6 +2414,7 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
                     mapping_degraded: false,
                     eis_region: None,
                     focus_grace: None,
+                    dropdown_was_open,
                 }
             }
             ActOperation::Pointer { action } => {
@@ -2451,6 +2454,7 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
             mapping_degraded,
             eis_region,
             focus_grace,
+            dropdown_was_open,
         } = action_result;
         let mut output = annotate_action_output_with_progress(
             output,
@@ -2465,6 +2469,7 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
                 eis_region,
                 focus_grace,
                 paste_delivery: self.screenshots.paste_delivery_mechanism(),
+                dropdown_was_open,
             },
         );
         // The caller already holds the unchanged lines under the same stable
@@ -3837,13 +3842,15 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
         Ok(summary)
     }
 
+    /// Returns the readback and, for a dropdown toggle, whether it was open at
+    /// dispatch.
     async fn element_action(
         &self,
         observation_id: &str,
         index: &str,
         action: ElementAction,
         progress: &ActionProgress,
-    ) -> Result<Arc<Snapshot>, RuntimeError> {
+    ) -> Result<(Arc<Snapshot>, Option<bool>), RuntimeError> {
         let cached = self
             .required_cached(observation_id)
             .map_err(|error| with_action_progress(error, progress))?;
@@ -3881,6 +3888,7 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
             .map_err(|error| with_action_progress(error, progress))?;
         ensure_element_presented(&current, target, index)
             .map_err(|error| with_action_progress(error, progress))?;
+        let dropdown_was_open = dropdown_is_open(&action, &target.node);
         let semantic = semantic_action(action, target)
             .map_err(|error| with_action_progress(error, progress))?;
         self.lock_cache()
@@ -3907,7 +3915,7 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
         match self.settle_and_refresh(Arc::new(current)).await {
             Ok(snapshot) => {
                 progress.mark_post_accessibility(post_accessibility_status(&snapshot));
-                Ok(snapshot)
+                Ok((snapshot, dropdown_was_open))
             }
             Err(error) => {
                 progress.mark_post_accessibility(post_status_for_error(&error, true));
@@ -4415,6 +4423,7 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
             mapping_degraded: false,
             eis_region: None,
             focus_grace: None,
+            dropdown_was_open: None,
         })
     }
 
@@ -5140,6 +5149,7 @@ impl<A: AccessibilityAdapter, S: ScreenshotProvider> SemanticRuntime<A, S> {
     ) -> Result<Arc<Snapshot>, RuntimeError> {
         self.element_action(observation_id, index, action, &ActionProgress::default())
             .await
+            .map(|(snapshot, _)| snapshot)
     }
 }
 
@@ -6939,6 +6949,7 @@ fn annotate_action_output_with_progress(
         eis_region,
         focus_grace,
         paste_delivery,
+        dropdown_was_open,
     } = evidence;
     let eis_region = eis_region.as_deref();
     let focus_grace = focus_grace.as_ref();
@@ -6959,6 +6970,11 @@ fn annotate_action_output_with_progress(
         _ => None,
     };
     let replacement_element_id = replacement_element.as_ref().map(|(_, id)| id.as_str());
+    let dropdown = dropdown_was_open.zip(
+        replacement_element
+            .as_ref()
+            .map(|(element, _)| element.node.states.contains("expanded")),
+    );
     let (effect_status, effect_evidence, observed_change) = match (operation, replacement_snapshot) {
         (
             ActOperation::Semantic {
@@ -6985,11 +7001,23 @@ fn annotate_action_output_with_progress(
                 Some(!same_snapshot_content(source_snapshot, current)),
             )
         }
-        (ActOperation::Semantic { .. }, Some(current)) => (
-            "not_checked",
-            "replacement observation captured; any observed accessibility change is not attributed to this generic semantic action".into(),
-            Some(!same_snapshot_content(source_snapshot, current)),
-        ),
+        (ActOperation::Semantic { .. }, Some(current)) => {
+            let (status, evidence) = match dropdown {
+                Some((before, after)) => (
+                    if before == after { "not_observed" } else { "observed" },
+                    format!("replacement observation dropdown state: open_before={before}, open_after={after}"),
+                ),
+                None => (
+                    "not_checked",
+                    "replacement observation captured; any observed accessibility change is not attributed to this generic semantic action".into(),
+                ),
+            };
+            (
+                status,
+                evidence,
+                Some(!same_snapshot_content(source_snapshot, current)),
+            )
+        }
         (ActOperation::Semantic { .. }, None) => (
             "unknown",
             "semantic replacement observation was not retained".into(),
@@ -7202,6 +7230,13 @@ fn annotate_action_output_with_progress(
             " paste={}",
             paste_delivery.unwrap_or("unreported")
         ));
+    }
+    if dropdown == Some((false, false)) {
+        // Qt on Wayland opens no popup until the app has received pointer or key
+        // input, yet its action reports success.
+        suffix.push_str(
+            "\nThe dropdown still reads closed. If a new observe agrees, click it using a screenshot.",
+        );
     }
     if let Some(progress) = progress {
         suffix.push('\n');
@@ -7998,6 +8033,21 @@ fn relocated_element<'a>(
     let target = relocate(cached_element(cached, index)?, &current.elements)?;
     ensure_element_presented(current, target, index)?;
     Ok(target)
+}
+
+/// Whether the dropdown that `action` toggles is open. None for other actions,
+/// for combo boxes that do not report it, and for editable ones, where web
+/// pages often only focus the field.
+fn dropdown_is_open(action: &ElementAction, node: &NodeInfo) -> Option<bool> {
+    let toggles = match action {
+        ElementAction::Invoke => true,
+        // Qt renamed it in 6.12.
+        ElementAction::Named(name) => matches!(name.as_str(), "ShowMenu" | "Show Menu"),
+        ElementAction::Focus | ElementAction::SetValue(_) => false,
+    };
+    let has = |state| node.states.contains(state);
+    (toggles && node.role == "combo box" && has("expandable") && !has("editable"))
+        .then(|| has("expanded"))
 }
 
 fn replacement_element_for_source<'a>(
@@ -12701,6 +12751,93 @@ pub(crate) mod tests {
             assert_eq!(truncated, overflow);
             assert_eq!(text.contains("named_actions_truncated=true"), overflow);
         }
+    }
+
+    #[test]
+    fn dropdown_actions_report_whether_the_dropdown_moved() {
+        let closed: &[&str] = &["expandable"];
+        let open: &[&str] = &["expandable", "expanded"];
+        let search: &[&str] = &["expandable", "editable"];
+        for (role, states, effect) in [
+            ("combo box", [closed, closed], "not_observed"),
+            ("combo box", [closed, open], "observed"),
+            ("combo box", [open, closed], "observed"),
+            ("combo box", [search, search], "not_checked"),
+            ("combo box", [&[], &[]], "not_checked"),
+            ("tree item", [closed, closed], "not_checked"),
+        ] {
+            let [before, after] = states.map(|states| {
+                let mut snapshot = snapshot_for_target(1, "");
+                let node = &mut snapshot.elements[0].node;
+                node.role = role.into();
+                node.states = states.iter().map(|state| (*state).into()).collect();
+                snapshot.element_ids = vec!["e-0000000000000000".into()];
+                snapshot
+            });
+            for action in [
+                ElementAction::Invoke,
+                ElementAction::Named("Show Menu".into()),
+            ] {
+                let dropdown_was_open = dropdown_is_open(&action, &before.elements[0].node);
+                let text = annotate_action_output_with_progress(
+                    ToolOutput::text(""),
+                    &test_target(),
+                    &ObservationRef {
+                        observation_id: "obs-0000000000000000".into(),
+                        frame_id: None,
+                    },
+                    &ActOperation::Semantic {
+                        element_id: "e-0000000000000000".into(),
+                        action,
+                    },
+                    &before,
+                    Some(&after),
+                    None,
+                    InputEvidence {
+                        dropdown_was_open,
+                        ..InputEvidence::default()
+                    },
+                )
+                .text;
+                assert!(text.contains(&format!("effect={effect} ")), "{text}");
+                assert_eq!(
+                    text.contains("still reads closed"),
+                    effect == "not_observed",
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dropdown_effect_starts_from_the_state_at_dispatch() {
+        let fake = FakeAdapter::tree();
+        let set_open = |open: bool| {
+            let mut state = fake.state.lock().unwrap();
+            let node = state.nodes.get_mut(&id("button")).unwrap();
+            node.role = "combo box".into();
+            node.states = BTreeSet::from(["expandable".into()]);
+            if open {
+                node.states.insert("expanded".into());
+            }
+        };
+        set_open(true);
+        let runtime = fake_runtime(fake.clone());
+        let observed = requested_snapshot(&runtime, ObserveView::Accessibility, None).await;
+        set_open(false); // Dismissed since the observation.
+        let output = runtime
+            .execute_call(semantic_call(
+                observation_id_for_snapshot(&observed),
+                observed.element_ids[1].clone(),
+                ElementAction::Invoke,
+            ))
+            .await
+            .unwrap();
+        assert!(
+            output.text.contains("effect=not_observed "),
+            "{}",
+            output.text
+        );
     }
 
     #[test]

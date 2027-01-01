@@ -141,6 +141,16 @@ try {
       {expectVisibleText:"Task complete"},
     ])).observation;
   } else {
+    // Qt opens no dropdown before the app has received any input.
+    await step("Economy");
+    assert.match(current.result.content[0].text,/effect=not_observed [^]*The dropdown still reads closed/);
+    await desktop.observe(current.data.target,{view:"screenshot"}); // Capture brings a pointer into the window.
+    for (const open of [true,false]) {
+      current = await desktop.observe(current.data.target,{accessibility:{scope:"interactive",limits:{max_nodes:80}}});
+      await step("Economy");
+      assert.match(current.result.content[0].text,/effect=observed /);
+      assert.equal(current.data.elements.find(node=>node.role === "combo box").states.includes("expanded"),open);
+    }
     await step("Customer", {type:"set_value",value:spec.params.recipient});
     await step("Units", {type:"set_value",value:String(spec.params.units)});
     assert.equal(element("Units","set_value").capabilities.set_value,"number");
